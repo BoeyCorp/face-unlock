@@ -474,15 +474,18 @@ cmd_enroll() {
       if ! out=$(python3 -I "$LIBDIR/posecheck.py" --device "${FU_CONFIG[ir_device]}" \
                   --model "$model" --pose "$pose" ${baseline:+--baseline "$baseline"} \
                   ${right_needs:+--opposite-of "$right_needs"}); then
-        die "pose not reached for '$pose'. Run again, or use --no-guide."
+        # The guide is a help, not a gate: fall back to a manual prompt.
+        say "The pose guide could not confirm '$pose'."
+        read -r -p "Hold the pose ($pose) and press Enter. " _
+      else
+        [[ $pose == centre ]] && baseline=$out
+        [[ $pose == left ]] && left_yaw=${out%% *}
+        say "Pose confirmed. Hold still."
       fi
-      [[ $pose == centre ]] && baseline=$out
-      [[ $pose == left ]] && left_yaw=${out%% *}
-      say "Pose confirmed. Hold still."
     else
       read -r -p "Press Enter when ready. " _
     fi
-    printf '%s\n' "$USER_NAME-$pose" | sudo howdy add >/dev/null \
+    sudo howdy add -U "$USER_NAME" -y "$USER_NAME-$pose" </dev/null \
       || die "howdy add failed for pose '$pose'"
   done
   install -d -m 700 -- "$STATE_DIR"
@@ -742,7 +745,7 @@ cmd_selftest() {
   [[ -e ${FU_CONFIG[rgb_device]} ]] && check PASS "RGB camera" "${FU_CONFIG[rgb_device]}" \
     || check WARN "RGB camera" "not found (snapshots off)"
   systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null \
-    && check PASS "IR emitter" "service active" || check WARN "IR emitter" "linux-enable-ir-emitter.service not active"
+    && check PASS "IR emitter" "service active" || check WARN "IR emitter" "service not active (not needed if the camera flashes IR by itself)"
 
   pam_installed && check PASS "PAM include" "$PAM_DIR/face-unlock" || check FAIL "PAM include" "run: face-unlock pam enable"
   grep -qs '@LIBDIR@' "$PAM_DIR/face-unlock" && check FAIL "PAM include" "placeholder not replaced"
@@ -815,43 +818,53 @@ cmd_profiles() {
       command -v howdy >/dev/null || die "howdy is not installed"
       local out tmp
       # Ask for the password first, so a wrong password is never read as
-      # "no models". Howdy exits non-zero when a user has no models.
+      # "no models".
       sudo -v || die "sudo failed"
-      out=$(sudo howdy list 2>&1) || true
+      out=$(sudo howdy list -U "$USER_NAME" --plain 2>&1 </dev/null) || true
       install -d -m 700 -- "$STATE_DIR"
       tmp=$(mktemp -- "$PROFILE_CACHE.XXXXXX")
-      printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | awk '
-        match($0, /^[[:space:]]*([0-9]+)[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:]{8})[[:space:]]+(.*)$/, m) {
-          printf "%s\t%s\t%s\n", m[1], m[2], m[3]
+      # Each model line: ID,DATE,LABEL (the label may contain commas).
+      printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | awk -F',' '
+        $1 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/ && NF >= 3 {
+          id = $1; gsub(/[[:space:]]/, "", id); date = $2
+          label = $3; for (i = 4; i <= NF; i++) label = label "," $i
+          printf "%s\t%s\t%s\n", id, date, label
         }' | jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {id: (.[0] | tonumber), date: .[1], label: .[2]})' >"$tmp"
       mv -fT -- "$tmp" "$PROFILE_CACHE"
       if [[ $(jq length "$PROFILE_CACHE") == 0 ]]; then rm -f -- "$STATE_DIR/enrolled"; else date -Is >"$STATE_DIR/enrolled"; fi
-      if [[ ${2:-} == --json ]]; then cat "$PROFILE_CACHE"; else printf '%s\n' "$out"; fi
+      if [[ ${2:-} == --json ]]; then cat "$PROFILE_CACHE"; else sudo howdy list -U "$USER_NAME" </dev/null || true; fi
       ;;
     cached) [[ -f $PROFILE_CACHE ]] && cat "$PROFILE_CACHE" || echo "[]" ;;
     remove)
       [[ ${2:-} =~ ^[0-9]+$ ]] || die "usage: face-unlock profiles remove <id>"
-      sudo howdy remove "$2" && cmd_profiles list >/dev/null
+      sudo howdy remove -U "$USER_NAME" -y "$2" </dev/null && cmd_profiles list >/dev/null
       ;;
     *) die "usage: face-unlock profiles [list [--json]|cached|remove <id>]" ;;
   esac
 }
 
+# howdy-next compares faces with SFace. sface_threshold is a cosine score:
+# a HIGHER value is STRICTER. The default is 0.6942.
 cmd_sensitivity() {
   local v=${1:-}
   case $v in
     "")
       local cur
-      cur=$(sed -n 's/^[[:space:]]*certainty[[:space:]]*=[[:space:]]*\([0-9.]*\).*/\1/p' "$HOWDY_CONFIG" 2>/dev/null | head -n1 || true)
+      cur=$(sudo -n sed -n 's/^[[:space:]]*sface_threshold[[:space:]]*=[[:space:]]*\([0-9.]*\).*/\1/p' "$HOWDY_CONFIG" 2>/dev/null </dev/null | head -n1 || true)
+      [[ -z $cur && -f $STATE_DIR/sensitivity ]] && cur=$(<"$STATE_DIR/sensitivity")
       echo "${cur:-unknown}"
       return
       ;;
-    strict) v=2.8 ;;
-    balanced) v=3.5 ;;
-    lenient) v=4.2 ;;
+    strict) v=0.75 ;;
+    balanced) v=0.6942 ;;
+    lenient) v=0.64 ;;
   esac
-  [[ $v =~ ^[1-5](\.[0-9])?$ ]] || die "usage: face-unlock sensitivity [strict|balanced|lenient|1.0-5.9]"
-  sudo howdy set certainty "$v" >/dev/null && say "Howdy certainty = $v (lower is stricter)"
+  [[ $v =~ ^0\.[0-9]{1,4}$ ]] || die "usage: face-unlock sensitivity [strict|balanced|lenient|0.5-0.95]"
+  awk -v x="$v" 'BEGIN { exit !(x >= 0.5 && x <= 0.95) }' || die "threshold must be 0.5-0.95 (higher is stricter)"
+  sudo howdy set sface_threshold "$v" >/dev/null && say "Howdy sface_threshold = $v (higher is stricter)"
+  # /etc/howdy is root-only: keep a copy the settings window can read.
+  install -d -m 700 -- "$STATE_DIR"
+  printf '%s\n' "$v" >"$STATE_DIR/sensitivity"
 }
 
 cmd_sound() {
@@ -934,7 +947,7 @@ Usage: face-unlock <command> [args]
   pam [status|enable|disable|sudo on|off]
   lockscreen [status|apply|remove]
   profiles [list|remove <id>]  List or remove enrolled face models
-  sensitivity [strict|balanced|lenient|<n>]  Howdy certainty (lower is stricter)
+  sensitivity [strict|balanced|lenient|<n>]  Howdy sface_threshold (higher is stricter)
   sound test match|reject   Play a sound
   camera test               Open the IR camera with face tracking (sudo howdy test)
   preview [state]           Show the lock screen in a face state, without a lock

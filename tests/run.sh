@@ -83,6 +83,20 @@ bin/face-unlock status --json | jq -e 'has("lockscreenMatches")' >/dev/null && o
 grep -q 'ENVIRON\["SNIP"\]' bin/face-unlock && ok "pam: sudo snippet passed via ENVIRON" || bad "pam: awk -v"
 grep -q 'time.monotonic() - last_seen' lib/attention.py && ok "attention: away time is monotonic" || bad "attention: wall clock"
 
+# ---- install: only the two path lines change; templates still get filled
+stage=$(mktemp -d)
+if make -s install DESTDIR="$stage" PREFIX=/usr >/dev/null 2>&1; then
+  inst=$stage/usr/bin/face-unlock
+  changed=$(diff <(sed -n '1,400p' bin/face-unlock) <(sed -n '1,400p' "$inst") | grep -c '^>' || true)
+  [[ $changed == 2 ]] && grep -q '^LIBDIR="/usr/lib/face-unlock"$' "$inst" && grep -q 's|@LIBDIR@|' "$inst" \
+    && ok "install: placeholders kept for the templates" || bad "install: $changed changed lines"
+  rendered=$(sed "s|@LIBDIR@|/usr/lib/face-unlock|g" share/pam/face-unlock)
+  ! grep -q '@LIBDIR@' <<<"$rendered" && ok "install: PAM template renders" || bad "install: PAM template"
+else
+  bad "install: make install into a stage dir failed"
+fi
+rm -rf "$stage"
+
 # ---- jq: present=false survives
 [[ $(echo '{"present":false}' | jq -c 'if .present == null then null else .present end') == false ]] \
   && ok "status: present=false is kept" || bad "status: present=false"

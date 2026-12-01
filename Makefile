@@ -13,7 +13,9 @@ all:
 
 install:
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SHAREDIR)
-	sed -e 's|@LIBDIR@|$(LIBDIR)|g' -e 's|@SHAREDIR@|$(SHAREDIR)|g' bin/face-unlock > $(DESTDIR)$(BINDIR)/face-unlock
+	# Replace only the two path lines: the script uses @LIBDIR@ as a pattern
+	# elsewhere, to fill in the PAM and systemd templates.
+	sed -e 's|^LIBDIR="@LIBDIR@"$$|LIBDIR="$(LIBDIR)"|' -e 's|^SHAREDIR="@SHAREDIR@"$$|SHAREDIR="$(SHAREDIR)"|' bin/face-unlock > $(DESTDIR)$(BINDIR)/face-unlock
 	chmod 755 $(DESTDIR)$(BINDIR)/face-unlock
 	install -m 755 lib/pam-gate $(DESTDIR)$(LIBDIR)/pam-gate
 	install -m 644 lib/common.sh lib/attention.py lib/posecheck.py $(DESTDIR)$(LIBDIR)/

@@ -47,9 +47,9 @@ Rectangle {
 
   function sensitivityIndex() {
     var s = String(sys.sensitivity || "")
-    if (s === "2.8") return 0
-    if (s === "3.5") return 1
-    if (s === "4.2") return 2
+    if (s === "0.75") return 0
+    if (s === "0.6942") return 1
+    if (s === "0.64") return 2
     return s === "unknown" || s === "" ? -1 : 3
   }
 
@@ -239,7 +239,7 @@ Rectangle {
               onPicked: function(i) {
                 var cmd = ["strict", "balanced", "lenient"][i]
                 fu.runInTerminal(cmd ? "face-unlock sensitivity " + cmd
-                  : "read -rp 'Certainty (1.0-5.9, lower is stricter): ' v && face-unlock sensitivity \"$v\"")
+                  : "read -rp 'Threshold (0.5-0.95, higher is stricter): ' v && face-unlock sensitivity \"$v\"")
               }
             }
           }

@@ -23,8 +23,9 @@ import cv2
 YAW_MIN, YAW_MAX = 0.15, 0.45     # left/right: far enough, not too far
 PITCH_MIN, PITCH_MAX = 0.10, 0.35  # up/down
 CENTRE_MAX = 0.08                  # centre: close to straight
-HOLD_FRAMES = 8
-TIMEOUT_S = 20
+HOLD_FRAMES = 6
+TIMEOUT_S = 30
+DETECT_SCORE = 0.6   # IR faces score lower than RGB faces
 
 
 def pose_of(face):
@@ -71,17 +72,26 @@ def main():
         return 1
     detector = None
     held = 0
+    previous = None
     deadline = time.time() + TIMEOUT_S
     try:
         while time.time() < deadline:
             ok, frame = cap.read()
             if not ok:
                 continue
+            # Strobing IR cameras light only every second frame: use the
+            # brighter frame of each pair, skip the dark one.
+            if previous is None:
+                previous = frame
+                continue
+            if float(frame.mean()) < float(previous.mean()):
+                frame = previous
+            previous = None
             if frame.ndim == 2:
                 frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
             h, w = frame.shape[:2]
             if detector is None:
-                detector = cv2.FaceDetectorYN.create(args.model, "", (w, h), 0.8)
+                detector = cv2.FaceDetectorYN.create(args.model, "", (w, h), DETECT_SCORE)
             _, faces = detector.detect(frame)
             if faces is None or len(faces) != 1:
                 held = 0
