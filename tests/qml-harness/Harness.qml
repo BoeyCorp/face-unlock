@@ -15,9 +15,12 @@ Item {
     id: svc
     autoRefresh: false
     full: true
-    status: root.view === "alert" ? Mock.alert : Mock.normal
+    status: root.view === "alert" ? Mock.alert
+      : (root.view === "attention" ? Mock.attentionOn
+      : (root.view === "security" ? Mock.securitySample : Mock.normal))
     selftest: Mock.selftest
     lockoutLeft: root.view === "alert" ? 238 : 0
+    attention: root.view === "attention" ? ({ state: "watching", present: true, lastSeen: Math.floor(Date.now() / 1000) - 3 }) : null
   }
 
   Rectangle {
@@ -35,7 +38,8 @@ Item {
       anchors.margins: 16
       fu: svc
       currentTab: root.tab
-      statusText: root.view === "alert" ? "Lockout · 3:58 left" : "Ready"
+      statusText: root.view === "alert" ? "Lockout · 3:58 left"
+        : (root.view === "attention" ? "Ready · attention watching" : "Ready · 5 poses · health 9/10")
     }
   }
 }

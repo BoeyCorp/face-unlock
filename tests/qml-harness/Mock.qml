@@ -3,7 +3,7 @@ import QtQuick
 
 QtObject {
   readonly property var system: ({
-    sensitivity: "3.5", upstreamHash: "fb3ed11b8726334a", builtFrom: "fb3ed11b8726334a", lockscreenMatches: true,
+    sensitivity: "0.6942", upstreamHash: "fb3ed11b8726334a", builtFrom: "fb3ed11b8726334a", lockscreenMatches: true,
     modelsPinned: false, updateHook: true, irEmitter: true, sudoFace: false, opencv: true, howdy: true,
     cameras: [
       { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0", device: "/dev/video2", card: "Surface Camera Front: IR", format: "GREY" },
@@ -30,6 +30,12 @@ QtObject {
   readonly property var alert: ({ enabled: true, pam: true, enrolled: true, lockscreen: true, lockscreenMatches: false, lockdown: false,
     lockoutSeconds: 238, failures: 5, newSnapshots: 1, attention: false, attentionRunning: false, present: null,
     config: config, system: Object.assign({}, system, { lockscreenMatches: false, upstreamHash: "0a1b2c3d4e5f6789" }) })
+  readonly property var attentionOn: ({ enabled: true, pam: true, enrolled: true, lockscreen: true, lockscreenMatches: true, lockdown: false,
+    lockoutSeconds: 0, failures: 0, newSnapshots: 0, attention: true, attentionRunning: true, present: true,
+    config: Object.assign({}, config, { attention: true }), system: system })
+  readonly property var securitySample: ({ enabled: true, pam: true, enrolled: true, lockscreen: true, lockscreenMatches: true, lockdown: false,
+    lockoutSeconds: 0, failures: 2, newSnapshots: 0, attention: false, attentionRunning: false, present: null,
+    config: config, system: system })
   readonly property var selftest: ({ fails: 0, warns: 1, checks: [
     { result: "PASS", check: "howdy", detail: "/usr/bin/howdy" },
     { result: "PASS", check: "models dir", detail: "present" },

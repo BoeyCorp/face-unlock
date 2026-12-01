@@ -50,6 +50,13 @@ Item {
   readonly property bool lockscreenOutdated: lockscreenApplied && status.lockscreenMatches === false
   readonly property int selftestFails: selftest ? Number(selftest.fails) || 0 : 0
   readonly property int selftestWarns: selftest ? Number(selftest.warns) || 0 : 0
+  readonly property int selftestTotal: selftest && selftest.checks ? selftest.checks.length : 0
+  readonly property int selftestPasses: {
+    if (!selftest || !selftest.checks) return 0
+    var n = 0
+    for (var i = 0; i < selftest.checks.length; i++) if (selftest.checks[i].result === "PASS") n++
+    return n
+  }
 
   // "ready", "paused", "lockout", "setup", "enroll", "missing"
   readonly property string state: {
@@ -100,10 +107,11 @@ Item {
     delayedRefresh.restart()
   }
 
-  onFullChanged: if (full && autoRefresh) refresh()
+  property bool _ready: false
+  onFullChanged: if (_ready && full && autoRefresh) refresh()
   // Test harnesses set this false and fill `status` themselves.
   property bool autoRefresh: true
-  Component.onCompleted: if (autoRefresh) refresh()
+  Component.onCompleted: { _ready = true; if (autoRefresh) refresh() }
 
   Process {
     id: statusProc
@@ -166,29 +174,29 @@ Item {
 
   // Follow changes from a terminal or the lock screen, without polling.
   FileView {
-    path: svc.home + "/.config/face-unlock/config"
-    watchChanges: true
+    path: svc.autoRefresh ? (svc.home + "/.config/face-unlock/config") : ""
+    watchChanges: svc.autoRefresh
     printErrors: false
     onFileChanged: { reload(); svc.refresh() }
   }
   FileView {
     id: stateFile
-    path: svc.runtimeDir + "/face-unlock/state"
-    watchChanges: true
+    path: svc.autoRefresh ? (svc.runtimeDir + "/face-unlock/state") : ""
+    watchChanges: svc.autoRefresh
     printErrors: false
     onFileChanged: { reload(); svc.refresh() }
   }
   FileView {
     id: unviewedFile
-    path: svc.home + "/.local/state/face-unlock/unviewed-snapshots"
-    watchChanges: true
+    path: svc.autoRefresh ? (svc.home + "/.local/state/face-unlock/unviewed-snapshots") : ""
+    watchChanges: svc.autoRefresh
     printErrors: false
     onFileChanged: { reload(); svc.refresh() }
   }
   FileView {
     id: failuresFile
-    path: svc.runtimeDir + "/face-unlock/password-failures"
-    watchChanges: true
+    path: svc.autoRefresh ? (svc.runtimeDir + "/face-unlock/password-failures") : ""
+    watchChanges: svc.autoRefresh
     printErrors: false
     onFileChanged: { reload(); svc.refresh() }
   }
@@ -196,18 +204,19 @@ Item {
   // running `face-unlock status` on each write.
   FileView {
     id: attentionFile
-    path: svc.runtimeDir + "/face-unlock/attention.json"
-    watchChanges: true
+    path: svc.autoRefresh ? (svc.runtimeDir + "/face-unlock/attention.json") : ""
+    watchChanges: svc.autoRefresh
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
+      if (!svc.autoRefresh) return
       var parsed = null
       try { parsed = JSON.parse(String(text() || "").slice(0, 4096)) } catch (e) { parsed = null }
       svc.attention = parsed && typeof parsed === "object" ? parsed : null
     }
     onLoadFailed: {
       // The file went away (service stopped): read the real state again.
-      if (svc.attention !== null) { svc.attention = null; svc.refresh() }
+      if (svc.autoRefresh && svc.attention !== null) { svc.attention = null; svc.refresh() }
     }
   }
 }

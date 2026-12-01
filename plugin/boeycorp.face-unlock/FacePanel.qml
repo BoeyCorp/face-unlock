@@ -35,7 +35,8 @@ ColumnLayout {
     id: header
     title: strings.t("title")
     subtitle: panel.statusText
-    subtitleColor: panel.fu && panel.fu.state === "lockout" ? t.warning : t.dim
+    subtitleColor: panel.fu && panel.fu.lockdown ? t.urgent
+      : (panel.fu && panel.fu.state === "lockout" ? t.warning : t.dim)
     IconButton { icon: "\u{F0450}"; onClicked: { panel.fu.refresh(); panel.fu.runSelftest() } }
     IconButton { icon: "\u{F0156}"; onClicked: panel.closeRequested() }
   }
@@ -43,7 +44,7 @@ ColumnLayout {
   TabBar {
     id: tabs
     current: panel.currentTab
-    tabs: panel.tabIds.map(function(id) { return { id: id, label: strings.t("tab." + id) } })
+    tabs: panel.tabIds.map(function(id) { return { id: id, label: strings.t("tab." + id), color: t.areaColor(id) } })
     onPicked: function(id) { panel.selectTab(id) }
   }
 

@@ -33,6 +33,7 @@ BarWidget {
   onPopupOpenChanged: if (popupOpen) { faceService.refresh(); if (!faceService.selftest) faceService.runSelftest() }
 
   function statusLine() {
+    if (faceService.lockdown) return strings.t("status.lockdown")
     switch (faceService.state) {
     case "missing": return strings.t("status.missing")
     case "setup": return strings.t("status.setup")
@@ -41,6 +42,16 @@ BarWidget {
     case "lockout": return strings.t("status.lockout").arg(faceService.clock(faceService.lockoutLeft))
     default: return strings.t("status.ready")
     }
+  }
+
+  function headerSubtitle() {
+    if (faceService.lockdown || faceService.state !== "ready") return statusLine()
+    if (faceService.attentionRunning) return strings.t("status.readyAttention")
+    var parts = [strings.t("status.ready")]
+    var poses = (faceService.system.profiles || []).length
+    if (poses > 0) parts.push(strings.tn("status.poses", poses).arg(poses))
+    if (faceService.selftestTotal > 0) parts.push(strings.t("status.health").arg(faceService.selftestPasses).arg(faceService.selftestTotal))
+    return parts.join(" · ")
   }
 
   ShellIpc {
@@ -96,7 +107,7 @@ BarWidget {
         id: facePanel
         anchors.fill: parent
         fu: faceService
-        statusText: root.statusLine()
+        statusText: root.headerSubtitle()
         onCloseRequested: root.close()
       }
     }
