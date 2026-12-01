@@ -50,8 +50,8 @@ howdy_line=$(grep -E '^auth.*pam_howdy' "$pamf")
 [[ $howdy_line == *auth_err=bad* && $howdy_line == *maxtries=bad* && $howdy_line == *ignore=2* && $howdy_line == *default=die* ]] \
   && ok "pam: only a real Howdy miss is counted; PAM_IGNORE skips fail and pass" || bad "pam: howdy flags: $howdy_line"
 sudo_howdy=$(grep -E '^auth.*pam_howdy' share/pam/sudo-snippet)
-[[ $sudo_howdy == *auth_err=ignore* && $sudo_howdy == *ignore=2* && $sudo_howdy == *default=2* ]] \
-  && ok "pam: sudo snippet skips the counter on PAM_IGNORE and errors" || bad "pam: sudo howdy flags: $sudo_howdy"
+[[ $sudo_howdy == *success=2* && $sudo_howdy == *auth_err=ignore* && $sudo_howdy == *" ignore=1"* && $sudo_howdy == *default=1* ]] \
+  && ok "pam: sudo snippet sends a match to confirm, errors to abort" || bad "pam: sudo howdy flags: $sudo_howdy"
 grep -q 'args.pose in ("left", "right") and args.opposite_of' lib/posecheck.py \
   && ok "pose: opposite-of applies to left/right only" || bad "pose: opposite-of guard"
 head -1 lib/pam-gate | grep -q -- '-p' && ok "gate: bash -p shebang" || bad "gate: shebang"
@@ -60,8 +60,31 @@ head -1 lib/pam-gate | grep -q -- '-p' && ok "gate: bash -p shebang" || bad "gat
 ! grep -rqE '\][[:space:]]+substack' share/pam bin && ok "pam: no [..] substack lines" || bad "pam: [..] substack is invalid"
 snip=share/pam/sudo-snippet
 mapfile -t rules < <(grep -E '^auth' "$snip")
-[[ ${#rules[@]} == 4 && ${rules[0]} == *default=3* && ${rules[2]} == *default=1* && ${rules[3]} == *success=done* ]] \
-  && ok "pam: sudo snippet jumps past itself on every miss" || bad "pam: sudo snippet jumps"
+# Walk every auth result (success, a miss, a Howdy auth_err) of every line.
+# Only Allow (confirm, success) may reach "pass"; every miss must leave the
+# block, so the password lines run.
+names=(check prompt howdy fail abort confirm pass)
+jump_ok=1
+for i in "${!rules[@]}"; do
+  [[ ${rules[$i]} == *"pam-gate ${names[$i]}"* || ( ${names[$i]} == howdy && ${rules[$i]} == *pam_howdy* ) ]] || jump_ok=0
+  ctl=${rules[$i]#*[}; ctl=${ctl%%]*}
+  for result in success default auth_err; do
+    action=$(grep -oE "(^| )$result=[a-z0-9]+" <<<" $ctl" | head -n1 | cut -d= -f2)
+    [[ -z $action ]] && action=$(grep -oE "(^| )default=[a-z0-9]+" <<<" $ctl" | cut -d= -f2)
+    case $action in
+      ignore) next=$((i + 1)) ;;
+      done|die|ok|bad) next=99 ;;
+      *) next=$((i + 1 + action)) ;;
+    esac
+    if (( next == 6 )) && ! [[ ${names[$i]} == confirm && $result == success ]]; then jump_ok=0; echo "  ${names[$i]} $result -> pass"; fi
+    if [[ $result == default ]] && (( i < 6 && next <= 6 )) && [[ ${names[$i]} != howdy ]]; then
+      # A miss of a gate line leaves the block, except fail/abort, which skip to its end too.
+      jump_ok=0; echo "  ${names[$i]} miss -> ${names[$next]}"
+    fi
+  done
+done
+[[ ${#rules[@]} == 7 && $jump_ok == 1 && ${rules[6]} == *success=done* ]] \
+  && ok "pam: sudo snippet reaches pass only by Allow; every miss leaves the block" || bad "pam: sudo snippet jumps"
 grep -q 'setpriv' lib/pam-gate && ok "gate: drops root with setpriv" || bad "gate: no root drop"
 grep -q 'mv -fT' lib/common.sh && ok "state: mv -T never follows a symlinked dir" || bad "state: mv without -T"
 
@@ -130,6 +153,21 @@ else
   expect 0 "gate: pass returns success" "$gate" pass
   [[ $(fu_read_kv "$rundir/state" failures) == 0 ]] && ok "gate: pass clears failures" || bad "gate: pass clears"
   expect 1 "gate: unknown mode refused" "$gate" whatever
+  # sudo banner modes: never a success without a banner and an Allow.
+  PAM_SERVICE=login expect 1 "gate: prompt refused outside sudo" "$gate" prompt
+  PAM_SERVICE=sudo expect 1 "gate: prompt refused without sudo facts" "$gate" prompt
+  PAM_SERVICE=login expect 1 "gate: confirm refused outside sudo" "$gate" confirm
+  mkdir -p "$rundir/sudo"; chmod 700 "$rundir/sudo"
+  rm -f "$rundir/sudo/current" "$rundir/sudo/answer"
+  PAM_SERVICE=sudo expect 1 "gate: confirm refused without a request" "$gate" confirm
+  printf 'id=77\npid=1\n' >"$rundir/sudo/current"
+  printf 'id=77\nanswer=2\n' >"$rundir/sudo/answer"
+  PAM_SERVICE=sudo expect 3 "gate: Deny during the scan denies" "$gate" confirm
+  printf 'id=78\npid=1\n' >"$rundir/sudo/current"
+  printf 'id=78\nanswer=1\n' >"$rundir/sudo/answer"
+  PAM_SERVICE=sudo expect 1 "gate: confirm without a banner refuses, even with an Allow file" "$gate" confirm
+  [[ ! -e $rundir/sudo/current ]] && ok "gate: confirm clears the request" || bad "gate: confirm left the request"
+  PAM_SERVICE=sudo expect 1 "gate: abort returns failure" "$gate" abort
   PAM_USER='root;id' expect 1 "gate: bad user name refused" "$gate" check
   PAM_USER='' expect 1 "gate: empty user refused" "$gate" check
   # Lockout state that is not a number is read as 0, never as a shell value.
@@ -138,6 +176,7 @@ else
   [[ ! -e /tmp/fu-pwn ]] && ok "gate: junk state not executed" || bad "gate: junk executed"
 fi
 rm -f "$rundir/state" "$rundir/lockdown"
+rm -rf "$rundir/sudo"
 cp -a "$backup/." "$rundir/" 2>/dev/null || true
 rm -rf "$backup"
 

@@ -245,5 +245,17 @@
   "badge.outdated": "OUTDATED",
   "badge.stock": "STOCK",
   "badge.pinned": "PINNED",
-  "badge.unpinned": "UNPINNED"
+  "badge.unpinned": "UNPINNED",
+  "sudo.tag": "SUDO",
+  "sudo.from": "from %1 · workspace %2 · pid %3 · runs as root",
+  "sudo.fromPid": "pid %1 · runs as root",
+  "sudo.scanning": "Looking for you…",
+  "sudo.matched": "Face recognized. Press Allow to run this as root",
+  "sudo.rejected": "Face not recognized. Use your password in the terminal",
+  "sudo.timeout": "No answer in time. Request denied",
+  "sudo.closed": "Face scan not available. Use your password in the terminal",
+  "sudo.lockdown": "Lockdown: face is off for sudo. Use your password in the terminal",
+  "sudo.lockout": "Lockout: face is off for sudo. Use your password in the terminal",
+  "sudo.allow": "Allow",
+  "sudo.deny": "Deny"
 }

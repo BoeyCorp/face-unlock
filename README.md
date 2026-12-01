@@ -23,6 +23,7 @@ Read [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) before you use it.
 | Model pins | `face-unlock models pin` and `models verify` check the SHA-256 hashes of the Howdy models. |
 | Attention mode | Off by default. Locks the screen when no face is seen. Turn on in the bar widget or with `face-unlock attention on`. |
 | Photos of failed attempts | Off by default. A photo after repeated wrong passwords, kept 30 days, folder mode 700. |
+| Face for sudo | Off by default (`face-unlock pam sudo on`). A banner drops from the bar, dims the screen and lights the window that ran sudo. After a face match, press Enter (Allow) or Esc (Deny). No answer in `sudo_confirm_seconds` (default 30) denies. Without the banner, sudo asks for the password. |
 
 ## Design rules
 
