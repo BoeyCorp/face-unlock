@@ -201,8 +201,13 @@ if (( ! SKIP_CAMERA )); then
   fi
 
   if command -v linux-enable-ir-emitter >/dev/null; then
-    if systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null; then
-      ok "linux-enable-ir-emitter.service is already active."
+    if systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null || systemctl is-enabled --quiet linux-enable-ir-emitter.service 2>/dev/null; then
+      ok "linux-enable-ir-emitter.service is already enabled."
+    elif compgen -G '/etc/linux-enable-ir-emitter/*.ini' >/dev/null 2>&1; then
+      if ask "IR emitter config found; enable linux-enable-ir-emitter.service now?" y; then
+        sudo systemctl enable --now linux-enable-ir-emitter.service
+        ok "IR emitter service enabled."
+      fi
     elif (( INTERACTIVE )) && ask "Configure & enable linux-enable-ir-emitter? (skip if your IR LED already flashes on its own)" n; then
       sudo linux-enable-ir-emitter configure -m -g
       sudo systemctl enable --now linux-enable-ir-emitter.service

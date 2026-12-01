@@ -116,6 +116,14 @@ enrolled() {
   [[ -f $STATE_DIR/enrolled ]]
 }
 
+# linux-enable-ir-emitter.service is Type=oneshot without RemainAfterExit=yes,
+# so it returns to inactive (dead) right after succeeding at boot/resume.
+ir_emitter_ok() {
+  systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null && return 0
+  systemctl is-enabled --quiet linux-enable-ir-emitter.service 2>/dev/null \
+    && ! systemctl is-failed --quiet linux-enable-ir-emitter.service 2>/dev/null
+}
+
 attention_active() {
   systemctl --user is-active --quiet face-unlock-attention.service 2>/dev/null
 }
@@ -136,7 +144,7 @@ system_json() {
   [[ -f $LOCK_PLUGIN_DIR/.face-unlock-upstream ]] && built=$(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream")
   [[ -f $MODEL_PINS ]] && pins=true
   [[ -x $HOME/.config/omarchy/hooks/post-update.d/face-unlock.hook ]] && hook=true
-  systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null && emitter=true
+  ir_emitter_ok && emitter=true
   sudo_face_on && sudo_face=true
   python3 -c 'import cv2' 2>/dev/null && opencv=true
   command -v howdy >/dev/null && howdy=true
@@ -787,8 +795,15 @@ cmd_selftest() {
   fi
   [[ -e ${FU_CONFIG[rgb_device]} ]] && check PASS "RGB camera" "${FU_CONFIG[rgb_device]}" \
     || check WARN "RGB camera" "not found (snapshots off)"
-  systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null \
-    && check PASS "IR emitter" "service active" || check WARN "IR emitter" "service not active (not needed if the camera flashes IR by itself)"
+  if ir_emitter_ok; then
+    check PASS "IR emitter" "service enabled"
+  elif systemctl is-failed --quiet linux-enable-ir-emitter.service 2>/dev/null; then
+    check WARN "IR emitter" "service failed (journalctl -u linux-enable-ir-emitter.service)"
+  elif compgen -G '/etc/linux-enable-ir-emitter/*.ini' >/dev/null 2>&1; then
+    check WARN "IR emitter" "configured, but service disabled (sudo systemctl enable --now linux-enable-ir-emitter.service)"
+  else
+    check WARN "IR emitter" "service not enabled (not needed if the camera flashes IR by itself)"
+  fi
 
   pam_installed && check PASS "PAM include" "$PAM_DIR/face-unlock" || check FAIL "PAM include" "run: face-unlock pam enable"
   grep -qs '@LIBDIR@' "$PAM_DIR/face-unlock" && check FAIL "PAM include" "placeholder not replaced"
