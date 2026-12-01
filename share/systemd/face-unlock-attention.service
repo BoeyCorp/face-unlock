@@ -1,0 +1,21 @@
+[Unit]
+Description=face-unlock attention mode (lock the screen when you leave)
+Documentation=file://@SHAREDIR@/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I @LIBDIR@/attention.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+# The daemon needs only the camera and the runtime directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t
+
+[Install]
+WantedBy=graphical-session.target

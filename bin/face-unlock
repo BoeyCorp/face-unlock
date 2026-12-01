@@ -1,0 +1,982 @@
+#!/usr/bin/env bash
+# face-unlock: face unlock for the Omarchy lock screen, built on Howdy.
+# Run `face-unlock help` for the commands.
+
+# shellcheck disable=SC2015,SC2004  # check/say always return 0; FU_CONFIG is associative
+set -euo pipefail
+
+LIBDIR="@LIBDIR@"
+SHAREDIR="@SHAREDIR@"
+# Run from a git checkout: use the files next to this script.
+if [[ $LIBDIR == @*@ ]]; then
+  repo=$(dirname -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")")
+  LIBDIR="$repo/lib"
+  SHAREDIR="$repo/share"
+  LOCKSRC="$repo/lockscreen"
+  PLUGINSRC="$repo/plugin"
+else
+  LOCKSRC="$SHAREDIR/lockscreen"
+  PLUGINSRC="$SHAREDIR/plugin"
+fi
+# shellcheck source=../lib/common.sh
+source "$LIBDIR/common.sh"
+
+USER_NAME=$(id -un)
+USER_ID=$(id -u)
+# Fixed paths, not XDG_*: pam-gate runs without the session environment and
+# reads ~/.config/face-unlock/config, so every part must use the same place.
+CONFIG_DIR="$HOME/.config/face-unlock"
+CONFIG_FILE="$CONFIG_DIR/config"
+STATE_DIR="$HOME/.local/state/face-unlock"
+SNAP_DIR="$STATE_DIR/snapshots"
+UNVIEWED_FILE="$STATE_DIR/unviewed-snapshots"
+RUN_DIR=$(fu_runtime_dir "$USER_ID")
+OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+UPSTREAM_LOCK="$OMARCHY_PATH/shell/plugins/lock"
+LOCK_PLUGIN_ID="boeycorp.lock"
+LOCK_PLUGIN_DIR="$HOME/.config/omarchy/plugins/$LOCK_PLUGIN_ID"
+BAR_PLUGIN_ID="boeycorp.face-unlock"
+SHELL_JSON="$HOME/.config/omarchy/shell.json"
+PAM_DIR="${FU_PAM_DIR:-/etc/pam.d}"
+MODEL_PINS="/etc/face-unlock/models.sha256"
+HOWDY_MODEL_DIRS=(/usr/share/howdy/models /usr/lib/security/howdy/models /etc/howdy/models)
+
+fu_load_config "$CONFIG_FILE"
+
+die() { printf 'face-unlock: %s\n' "$*" >&2; exit 1; }
+
+# install_root_file <src> <dest>: copy next to dest, then rename over it.
+# A rename is atomic, so dest is never missing or half-written.
+install_root_file() {
+  local src=$1 dest=$2 stage
+  stage="$(dirname -- "$dest")/.$(basename -- "$dest").face-unlock-new"
+  sudo install -m 644 -- "$src" "$stage" || return 1
+  sudo mv -fT -- "$stage" "$dest" || { sudo rm -f -- "$stage"; return 1; }
+}
+say() { [[ ${QUIET:-0} == 1 ]] || printf '%s\n' "$*"; }
+
+ensure_rundir() {
+  [[ -e $RUN_DIR ]] || mkdir -m 700 -- "$RUN_DIR"
+  fu_safe_dir "$RUN_DIR" "$USER_ID" || die "unsafe runtime directory: $RUN_DIR"
+}
+
+notify() { # notify <urgency> <title> <body>
+  if command -v omarchy-notification-send >/dev/null; then
+    omarchy-notification-send -u "$1" -g "󰄀" "$2" "$3" >/dev/null 2>&1 || true
+  else
+    notify-send -u "$1" "$2" "$3" >/dev/null 2>&1 || true
+  fi
+}
+
+play_sound() { # play_sound match|reject
+  [[ ${FU_CONFIG[sounds]} == true ]] || return 0
+  # Respect do-not-disturb.
+  [[ $(omarchy-shell notifications isDnd 2>/dev/null || echo off) == on ]] && return 0
+  local file="$SHAREDIR/sounds/$1.wav"
+  [[ -f $file ]] || return 0
+  (pw-play "$file" >/dev/null 2>&1 || paplay "$file" >/dev/null 2>&1 || true) &
+}
+
+json_str() { jq -Rn --arg v "$1" '$v'; }
+
+# ---------------------------------------------------------------- status
+
+lockout_remaining() {
+  local until now
+  until=$(fu_read_kv "$RUN_DIR/state" lockout_until)
+  now=$(date +%s)
+  (( until > now )) && echo $(( until - now )) || echo 0
+}
+
+sudo_face_on() {
+  grep -qs '^# face-unlock begin' "$PAM_DIR/sudo"
+}
+
+pam_installed() {
+  [[ -f $PAM_DIR/face-unlock ]] && grep -qs 'include[[:space:]]\+face-unlock' "$PAM_DIR/omarchy-lock-fingerprint"
+}
+
+enrolled() {
+  # Howdy keeps models root-only, so a marker from `face-unlock enroll` is
+  # the fallback when the model file is not visible.
+  local d
+  for d in "${HOWDY_MODEL_DIRS[@]}"; do
+    [[ -e $d/$USER_NAME.dat ]] && return 0
+  done
+  [[ -f $STATE_DIR/enrolled ]]
+}
+
+attention_active() {
+  systemctl --user is-active --quiet face-unlock-attention.service 2>/dev/null
+}
+
+config_json() {
+  local k
+  for k in "${!FU_CONFIG[@]}"; do printf '%s\t%s\n' "$k" "${FU_CONFIG[$k]}"; done | jq -R -s '
+    split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: (.[1] | (if . == "true" then true elif . == "false" then false elif test("^[0-9]+$") then tonumber else . end))})
+    | from_entries'
+}
+
+# Extra facts for the settings window. No sudo: every check here is fast and
+# safe to run each time the window opens.
+system_json() {
+  local sens upstream built="" pins=false hook=false emitter=false sudo_face=false opencv=false howdy=false
+  sens=$(cmd_sensitivity 2>/dev/null || echo unknown)
+  upstream=$(upstream_hash 2>/dev/null || echo "")
+  [[ -f $LOCK_PLUGIN_DIR/.face-unlock-upstream ]] && built=$(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream")
+  [[ -f $MODEL_PINS ]] && pins=true
+  [[ -x $HOME/.config/omarchy/hooks/post-update.d/face-unlock.hook ]] && hook=true
+  systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null && emitter=true
+  sudo_face_on && sudo_face=true
+  python3 -c 'import cv2' 2>/dev/null && opencv=true
+  command -v howdy >/dev/null && howdy=true
+  local cams="[]" path card
+  if [[ -d /dev/v4l/by-path ]]; then
+    cams=$(for path in /dev/v4l/by-path/*; do
+      [[ $path == *usbv2* ]] && continue
+      card=$(v4l2-ctl -d "$path" --info 2>/dev/null | sed -n 's/^[[:space:]]*Card type[[:space:]]*:[[:space:]]*//p' | head -n1 || true)
+      local fmt
+      fmt=$(v4l2-ctl -d "$path" --list-formats 2>/dev/null | sed -n "s/.*\]: '\([A-Z0-9]*\)'.*/\1/p" | head -n1 || true)
+      [[ -n $fmt ]] || continue
+      jq -n --arg path "$path" --arg dev "$(readlink -f "$path")" --arg card "$card" --arg fmt "$fmt" \
+        '{path:$path, device:$dev, card:$card, format:$fmt}'
+    done | jq -s .)
+  fi
+  local snaps="[]"
+  if [[ -d $SNAP_DIR ]]; then
+    snaps=$(find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' -printf '%T@\t%p\n' 2>/dev/null \
+      | sort -rn | awk -F'\t' 'NR <= 6 { print $2 }' | jq -R . | jq -s .)
+  fi
+  local profiles="[]"
+  [[ -f $PROFILE_CACHE ]] && profiles=$(jq -c 'if type == "array" then . else [] end' "$PROFILE_CACHE" 2>/dev/null || echo "[]")
+  local snap_count=0
+  [[ -d $SNAP_DIR ]] && snap_count=$(find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' | wc -l)
+  jq -n --arg sens "$sens" --arg upstream "$upstream" --arg built "$built" \
+    --argjson pins "$pins" --argjson hook "$hook" --argjson emitter "$emitter" --argjson sudoFace "$sudo_face" \
+    --argjson opencv "$opencv" --argjson howdy "$howdy" --argjson cameras "$cams" \
+    --argjson recentSnapshots "$snaps" --argjson snapshotCount "$snap_count" --argjson profiles "$profiles" \
+    --arg configPath "$CONFIG_FILE" --arg snapshotDir "$SNAP_DIR" --arg version "$FU_VERSION" \
+    '{sensitivity:$sens, upstreamHash:$upstream, builtFrom:$built, lockscreenMatches:($built != "" and $built == $upstream),
+      modelsPinned:$pins, updateHook:$hook, irEmitter:$emitter, sudoFace:$sudoFace, opencv:$opencv, howdy:$howdy,
+      cameras:$cameras, recentSnapshots:$recentSnapshots, snapshotCount:$snapshotCount, profiles:$profiles,
+      configPath:$configPath, snapshotDir:$snapshotDir, version:$version}'
+}
+
+cmd_status() {
+  local json=0 full=0 arg
+  for arg in "$@"; do
+    case $arg in --json) json=1 ;; --full) full=1 ;; esac
+  done
+  local lockdown=false lockout failures new_snaps=0 present=null
+  ensure_rundir 2>/dev/null || true
+  [[ -e $RUN_DIR/lockdown ]] && lockdown=true
+  lockout=$(lockout_remaining)
+  failures=$(fu_read_kv "$RUN_DIR/state" failures)
+  new_snaps=$(fu_read_kv "$UNVIEWED_FILE" snapshots)
+  if [[ -f $RUN_DIR/attention.json ]]; then
+    present=$(jq -c 'if .present == null then null else .present end' "$RUN_DIR/attention.json" 2>/dev/null || echo null)
+  fi
+  [[ $present == true || $present == false ]] || present=null
+  local pam=false enr=false att=false lock=false
+  pam_installed && pam=true
+  enrolled && enr=true
+  attention_active && att=true
+  lockscreen_applied && lock=true
+  local lock_matches=null
+  if [[ $lock == true ]]; then
+    [[ $(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream") == "$(upstream_hash 2>/dev/null || true)" ]] && lock_matches=true || lock_matches=false
+  fi
+  if (( json )); then
+    jq -n \
+      --argjson enabled "${FU_CONFIG[enabled]}" \
+      --argjson pam "$pam" --argjson enrolled "$enr" --argjson lockscreen "$lock" --argjson lockMatches "$lock_matches" \
+      --argjson lockdown "$lockdown" --argjson lockout "$lockout" --argjson failures "$failures" \
+      --argjson grace "${FU_CONFIG[grace_seconds]}" --argjson attempts "${FU_CONFIG[scan_attempts]}" \
+      --argjson sounds "${FU_CONFIG[sounds]}" --argjson snapshots "${FU_CONFIG[snapshots]}" \
+      --argjson newSnapshots "$new_snaps" \
+      --argjson attention "${FU_CONFIG[attention]}" --argjson attentionRunning "$att" \
+      --argjson present "$present" \
+      --argjson away "${FU_CONFIG[attention_away_seconds]}" --argjson interval "${FU_CONFIG[attention_interval_seconds]}" \
+      --argjson snapAfter "${FU_CONFIG[snapshot_after]}" --argjson snapDays "${FU_CONFIG[snapshot_retention_days]}" \
+      '{attentionAwaySeconds:$away, attentionIntervalSeconds:$interval,
+        snapshotAfter:$snapAfter, snapshotRetentionDays:$snapDays,
+        enabled:$enabled, pam:$pam, enrolled:$enrolled, lockscreen:$lockscreen, lockscreenMatches:$lockMatches,
+        lockdown:$lockdown, lockoutSeconds:$lockout, failures:$failures,
+        graceSeconds:$grace, scanAttempts:$attempts, sounds:$sounds,
+        snapshots:$snapshots, newSnapshots:$newSnapshots,
+        attention:$attention, attentionRunning:$attentionRunning, present:$present}' \
+      | jq --argjson config "$(config_json)" '. + {config:$config}' \
+      | if (( full )); then jq --argjson system "$(system_json)" '. + {system:$system}'; else cat; fi
+    return
+  fi
+  printf '%-18s %s\n' \
+    "Face unlock" "$([[ ${FU_CONFIG[enabled]} == true ]] && echo on || echo "paused (privacy mode)")" \
+    "Enrolled" "$enr" \
+    "PAM installed" "$pam" \
+    "Lock screen" "$([[ $lock == true ]] && echo "$LOCK_PLUGIN_ID" || echo "upstream (no face UI)")" \
+    "Lockdown" "$lockdown" \
+    "Lockout" "$( (( lockout > 0 )) && echo "${lockout}s left" || echo none)" \
+    "Failed scans" "$failures" \
+    "Attention mode" "$([[ ${FU_CONFIG[attention]} == true ]] && echo "on ($([[ $att == true ]] && echo running || echo stopped))" || echo off)" \
+    "Snapshots" "${FU_CONFIG[snapshots]}"
+}
+
+# The lock screen asks this whether to start the background PAM stack. It
+# replaces the old fprintd-list shim. Output follows the fprintd-list format
+# that the upstream lock plugin reads.
+cmd_probe() {
+  # The PAM stack decides: with the face-unlock include it runs Howdy, so a
+  # fingerprint enrollment must not turn face mode off.
+  if pam_installed; then
+    if enrolled && [[ ${FU_CONFIG[enabled]} == true ]]; then echo " - #0: face"; else echo no; fi
+    return
+  fi
+  if command -v fprintd-list >/dev/null; then
+    local out
+    out=$(LC_ALL=C fprintd-list "$USER_NAME" 2>&1 || true)
+    if [[ $out =~ -[[:space:]]*\#[0-9]+: ]]; then printf '%s\n' "$out"; return; fi
+  fi
+  echo no
+}
+
+# ---------------------------------------------------------------- lock
+
+cmd_lock() {
+  ensure_rundir
+  case ${1:-} in
+    --panic|--lockdown|-p)
+      # Write the flag first: the PAM gate refuses every face scan until
+      # the next unlock, even if the shell restarts while locked.
+      : >"$RUN_DIR/lockdown"
+      sudo -K 2>/dev/null || true
+      ;;
+    "")
+      # Only the owner can start a normal lock, from an unlocked session.
+      # If the screen is already locked (a lockdown in progress), keep it.
+      if [[ $(omarchy-shell lock isLocked 2>/dev/null || echo unknown) == false ]]; then
+        rm -f -- "$RUN_DIR/lockdown"
+      fi
+      ;;
+    *) die "usage: face-unlock lock [--panic]" ;;
+  esac
+  exec omarchy-system-lock
+}
+
+# ---------------------------------------------------------------- hooks
+# The lock screen plugin calls these. They only record events and give
+# feedback. None of them can unlock anything.
+
+# take_snapshot: exit 0 only when a capture starts.
+take_snapshot() {
+  local dev=${FU_CONFIG[rgb_device]} file
+  [[ -e $dev ]] || return 1
+  command -v ffmpeg >/dev/null || return 1
+  install -d -m 700 -- "$SNAP_DIR"
+  file="$SNAP_DIR/attempt-$(date +%Y%m%d-%H%M%S-%N)-$$.jpg"
+  ( umask 077
+    # One capture at a time: the camera cannot serve two ffmpeg runs.
+    exec 9>"$RUN_DIR/snapshot.lock"
+    flock -w 10 9 || exit 0
+    if timeout 8s ffmpeg -hide_banner -loglevel error -f v4l2 -i "$dev" \
+         -frames:v 1 -update 1 -n "$file" </dev/null >/dev/null 2>&1 && [[ -s $file ]]; then
+      echo 1 >>"$RUN_DIR/snapshots-taken"
+    else
+      rm -f -- "$file"
+    fi
+  ) &
+}
+
+prune_snapshots() {
+  [[ -d $SNAP_DIR ]] || return 0
+  find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' \
+    -mtime "+${FU_CONFIG[snapshot_retention_days]}" -delete 2>/dev/null || true
+}
+
+cmd_hook() {
+  ensure_rundir
+  local pf="$RUN_DIR/password-failures"
+  case ${1:-} in
+    unlocked)
+      local snaps=0 unviewed
+      [[ -f $RUN_DIR/snapshots-taken && ! -L $RUN_DIR/snapshots-taken ]] && snaps=$(wc -l <"$RUN_DIR/snapshots-taken")
+      rm -f -- "$RUN_DIR/lockdown" "$pf" "$RUN_DIR/snapshots-taken"
+      [[ ${2:-} == face ]] && play_sound match
+      prune_snapshots
+      if (( snaps > 0 )); then
+        # Keep the count until the photos are viewed, so the bar can show it.
+        install -d -m 700 -- "$STATE_DIR"
+        unviewed=$(( $(fu_read_kv "$UNVIEWED_FILE" snapshots) + snaps ))
+        fu_write_state "$UNVIEWED_FILE" "$USER_ID" "snapshots=$unviewed"
+        notify critical "Failed unlock attempts" \
+          "$snaps photo(s) taken while locked. Run: face-unlock snapshots list"
+      fi
+      ;;
+    password-failed)
+      local count
+      count=$(( $(fu_read_kv "$pf" count) + 1 ))
+      if [[ ${FU_CONFIG[snapshots]} == true ]] && (( count >= FU_CONFIG[snapshot_after] )); then
+        take_snapshot || true
+      fi
+      fu_write_state "$pf" "$USER_ID" "count=$count"
+      ;;
+    face-failed)
+      play_sound reject
+      ;;
+    *) die "usage: face-unlock hook unlocked [face|password] | password-failed | face-failed" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- config
+
+cmd_config() {
+  case ${1:-list} in
+    path) echo "$CONFIG_FILE" ;;
+    list)
+      local k
+      for k in $(printf '%s\n' "${!FU_DEFAULTS[@]}" | sort); do
+        printf '%-28s %s\n' "$k" "${FU_CONFIG[$k]}"
+      done
+      ;;
+    get)
+      [[ -n ${2:-} && -n ${FU_TYPES[$2]:-} ]] || die "unknown key: ${2:-}"
+      echo "${FU_CONFIG[$2]}"
+      ;;
+    set)
+      local key=${2:-} value=${3:-}
+      [[ -n $key && -n ${FU_TYPES[$key]:-} ]] || die "unknown key: ${key:-(none)}"
+      fu_validate "$key" "$value" || die "bad value for $key: $value (type ${FU_TYPES[$key]})"
+      # Start or stop the service first: a failure leaves the config unchanged.
+      if [[ $key == attention ]]; then attention_sync "$value"; fi
+      config_write "$key" "$value"
+      say "$key = $value"
+      ;;
+    reset)
+      install -d -m 700 -- "$CONFIG_DIR"
+      install -m 600 -- "$SHAREDIR/config.default" "$CONFIG_FILE"
+      attention_sync false
+      say "Config reset to defaults."
+      ;;
+    *) die "usage: face-unlock config [list|get <key>|set <key> <value>|reset|path]" ;;
+  esac
+}
+
+config_write() { # config_write <key> <value>: replace or append one line
+  local key=$1 value=$2 tmp
+  install -d -m 700 -- "$CONFIG_DIR"
+  [[ -f $CONFIG_FILE ]] || install -m 600 -- "$SHAREDIR/config.default" "$CONFIG_FILE"
+  tmp=$(mktemp -- "$CONFIG_FILE.XXXXXX")
+  awk -v k="$key" -v v="$value" '
+    BEGIN { done = 0 }
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      c = ""; if (match($0, /#.*/)) c = "  " substr($0, RSTART)
+      print k " = " v c; done = 1; next
+    }
+    { print }
+    END { if (!done) print k " = " v }
+  ' "$CONFIG_FILE" >"$tmp"
+  chmod 600 -- "$tmp"
+  mv -f -- "$tmp" "$CONFIG_FILE"
+  FU_CONFIG[$key]=$value
+}
+
+# ---------------------------------------------------------------- attention
+
+attention_sync() {
+  if [[ $1 == true ]]; then
+    python3 -c 'import cv2' 2>/dev/null || die "attention mode needs python-opencv: sudo pacman -S python-opencv"
+    systemctl --user daemon-reload
+    systemctl --user enable --now face-unlock-attention.service >/dev/null 2>&1 \
+      || die "could not start face-unlock-attention.service"
+  else
+    systemctl --user disable --now face-unlock-attention.service >/dev/null 2>&1 || true
+    rm -f -- "$RUN_DIR/attention.json"
+  fi
+}
+
+cmd_attention() {
+  case ${1:-status} in
+    on) attention_sync true; config_write attention true; say "Attention mode on." ;;
+    off) attention_sync false; config_write attention false; say "Attention mode off." ;;
+    toggle)
+      if [[ ${FU_CONFIG[attention]} == true ]]; then cmd_attention off; else cmd_attention on; fi ;;
+    status)
+      echo "attention = ${FU_CONFIG[attention]}"
+      if [[ -f $RUN_DIR/attention.json ]]; then jq . "$RUN_DIR/attention.json"; fi
+      ;;
+    *) die "usage: face-unlock attention [on|off|toggle|status]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- snapshots
+
+cmd_snapshots() {
+  case ${1:-list} in
+    list)
+      rm -f -- "$UNVIEWED_FILE"
+      [[ -d $SNAP_DIR ]] || { say "No snapshots."; return; }
+      find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' -printf '%TY-%Tm-%Td %TH:%TM  %p\n' | sort -r
+      ;;
+    open)
+      rm -f -- "$UNVIEWED_FILE"
+      if [[ -d $SNAP_DIR ]]; then xdg-open "$SNAP_DIR" >/dev/null 2>&1 & fi
+      ;;
+    purge)
+      rm -f -- "$UNVIEWED_FILE"
+      [[ -d $SNAP_DIR ]] && find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' -delete
+      say "Snapshots deleted."
+      ;;
+    *) die "usage: face-unlock snapshots [list|open|purge]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- enroll
+
+find_yunet() {
+  local d f
+  for d in "${HOWDY_MODEL_DIRS[@]}" /usr/share/opencv4/models /usr/share/face-unlock/models; do
+    for f in "$d"/face_detection_yunet*.onnx; do
+      [[ -r $f ]] && { echo "$f"; return 0; }
+    done
+  done
+  return 1
+}
+
+cmd_enroll() {
+  command -v howdy >/dev/null || die "howdy is not installed: yay -S howdy-next"
+  local guide=1
+  [[ ${1:-} == --no-guide ]] && guide=0
+  local model=""
+  if (( guide )); then
+    if ! python3 -c 'import cv2' 2>/dev/null || ! model=$(find_yunet); then
+      say "Pose guide needs python-opencv and the YuNet model. Using prompts only."
+      guide=0
+    fi
+  fi
+  local poses=(centre left right up down)
+  local -A hint=(
+    [centre]="Look straight at the screen."
+    [left]="Turn your head a little to the left."
+    [right]="Turn your head a little to the right."
+    [up]="Tilt your head a little up."
+    [down]="Tilt your head a little down."
+  )
+  # Ask for the password now, not while you hold the first pose.
+  sudo -v || die "sudo failed"
+  say "Enrollment captures 5 head poses. Hold each pose until Howdy finishes."
+  say "Remove nothing you normally wear. Run it again later with glasses if you need to."
+  local pose baseline="" left_yaw=""
+  for pose in "${poses[@]}"; do
+    say ""
+    say "Pose: $pose. ${hint[$pose]}"
+    if (( guide )); then
+      local out right_needs=""
+      [[ $pose == right ]] && right_needs=$left_yaw
+      if ! out=$(python3 -I "$LIBDIR/posecheck.py" --device "${FU_CONFIG[ir_device]}" \
+                  --model "$model" --pose "$pose" ${baseline:+--baseline "$baseline"} \
+                  ${right_needs:+--opposite-of "$right_needs"}); then
+        # The guide is a help, not a gate: fall back to a manual prompt.
+        say "The pose guide could not confirm '$pose'."
+        read -r -p "Hold the pose ($pose) and press Enter. " _
+      else
+        [[ $pose == centre ]] && baseline=$out
+        [[ $pose == left ]] && left_yaw=${out%% *}
+        say "Pose confirmed. Hold still."
+      fi
+    else
+      read -r -p "Press Enter when ready. " _
+    fi
+    sudo howdy add -U "$USER_NAME" -y "$USER_NAME-$pose" </dev/null \
+      || die "howdy add failed for pose '$pose'"
+  done
+  install -d -m 700 -- "$STATE_DIR"
+  date -Is >"$STATE_DIR/enrolled"
+  say ""
+  say "Enrollment done. Test it with: sudo howdy test"
+}
+
+# ---------------------------------------------------------------- models
+
+# Only the detection and recognition models. Per-user face embeddings change
+# with each enrollment, so they are never pinned.
+model_files() {
+  local d
+  for d in "${HOWDY_MODEL_DIRS[@]}"; do
+    if sudo test -d "$d"; then
+      sudo find "$d" -maxdepth 1 -type f \( -name '*.onnx' -o -name 'dlib_*.dat' -o -name 'shape_predictor*.dat' -o -name '*.bin' \)
+    fi
+  done | sort
+}
+
+cmd_models() {
+  case ${1:-verify} in
+    pin)
+      say "Pinning SHA-256 hashes of the Howdy detection models."
+      say "Do this right after 'sudo howdy download-models', on a network you trust."
+      local list
+      list=$(model_files)
+      [[ -n $list ]] || die "no model files found"
+      local tmp
+      tmp=$(mktemp)
+      # shellcheck disable=SC2024  # the hash list goes to a user temp file on purpose
+      if ! printf '%s\n' "$list" | sudo xargs -d '\n' sha256sum >"$tmp" || [[ ! -s $tmp ]]; then
+        rm -f -- "$tmp"; die "could not hash the model files"
+      fi
+      sudo install -d -m 755 /etc/face-unlock
+      install_root_file "$tmp" "$MODEL_PINS" || { rm -f -- "$tmp"; die "could not write $MODEL_PINS"; }
+      rm -f -- "$tmp"
+      say "Pinned $(wc -l <"$MODEL_PINS") file(s) in $MODEL_PINS."
+      ;;
+    verify)
+      [[ -f $MODEL_PINS ]] || { say "No pins yet. Run: face-unlock models pin"; return 2; }
+      if sudo sha256sum --quiet --check "$MODEL_PINS"; then say "Models match the pins."
+      else die "model hashes do not match the pins"; fi
+      ;;
+    *) die "usage: face-unlock models [pin|verify]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- pam
+
+cmd_pam() {
+  case ${1:-status} in
+    status)
+      pam_installed && say "face-unlock PAM include: installed" || say "face-unlock PAM include: not installed"
+      sudo_face_on && say "sudo: face allowed" || say "sudo: password only"
+      ;;
+    enable)
+      [[ -f $SHAREDIR/pam/face-unlock ]] || die "missing $SHAREDIR/pam/face-unlock"
+      say "Keep a root shell open (sudo -i) in another terminal while PAM changes."
+      local tmp
+      tmp=$(mktemp)
+      sed "s|@LIBDIR@|$LIBDIR|g" "$SHAREDIR/pam/face-unlock" >"$tmp"
+      install_root_file "$tmp" "$PAM_DIR/face-unlock" || { rm -f -- "$tmp"; die "could not write $PAM_DIR/face-unlock"; }
+      rm -f -- "$tmp"
+      if [[ -f $PAM_DIR/omarchy-lock-fingerprint ]] && ! grep -qs 'include[[:space:]]\+face-unlock' "$PAM_DIR/omarchy-lock-fingerprint"; then
+        sudo cp -a "$PAM_DIR/omarchy-lock-fingerprint" "$PAM_DIR/omarchy-lock-fingerprint.face-unlock-backup"
+        say "Backed up the old omarchy-lock-fingerprint."
+      fi
+      install_root_file "$SHAREDIR/pam/omarchy-lock-fingerprint" "$PAM_DIR/omarchy-lock-fingerprint" \
+        || die "could not write $PAM_DIR/omarchy-lock-fingerprint"
+      say "PAM installed. The password stack (omarchy-lock-password) is unchanged."
+      if command -v pamtester >/dev/null; then
+        say "Test: pamtester omarchy-lock-fingerprint $USER_NAME authenticate"
+      fi
+      ;;
+    disable)
+      if sudo_face_on; then
+        ( cmd_pam sudo off >/dev/null ) || die "could not remove the sudo block; PAM left unchanged"
+      fi
+      if [[ -f $PAM_DIR/omarchy-lock-fingerprint.face-unlock-backup ]]; then
+        sudo mv -f "$PAM_DIR/omarchy-lock-fingerprint.face-unlock-backup" "$PAM_DIR/omarchy-lock-fingerprint"
+      elif grep -qs 'include[[:space:]]\+face-unlock' "$PAM_DIR/omarchy-lock-fingerprint"; then
+        sudo rm -f "$PAM_DIR/omarchy-lock-fingerprint"
+      fi
+      sudo rm -f "$PAM_DIR/face-unlock"
+      say "PAM removed."
+      ;;
+    sudo)
+      case ${2:-} in
+        on)
+          cat <<'EOF'
+Warning: with this on, anybody who can point the open laptop at your face
+can run root commands in a terminal you left open. The lid check, lockdown
+and lockout rules still apply.
+EOF
+          read -r -p "Type 'yes' to allow face for sudo: " answer
+          [[ $answer == yes ]] || die "cancelled"
+          pam_installed || die "run 'face-unlock pam enable' first"
+          sudo_face_on && { say "Already on."; return; }
+          local snippet merged
+          snippet=$(sed "s|@LIBDIR@|$LIBDIR|g" "$SHAREDIR/pam/sudo-snippet")
+          # Put the snippet before the first auth line, so a miss falls
+          # through to the normal password lines.
+          merged=$(SNIP=$snippet awk '!done && /^[[:space:]]*-?auth[[:space:]]/ { print ENVIRON["SNIP"]; done = 1 } { print }' "$PAM_DIR/sudo")
+          grep -q '^# face-unlock begin' <<<"$merged" || die "no auth line in $PAM_DIR/sudo; nothing changed"
+          local tmp
+          tmp=$(mktemp)
+          printf '%s\n' "$merged" >"$tmp"
+          sudo cp -a "$PAM_DIR/sudo" "$PAM_DIR/sudo.face-unlock-backup"
+          install_root_file "$tmp" "$PAM_DIR/sudo" || { rm -f -- "$tmp"; die "could not write $PAM_DIR/sudo"; }
+          rm -f -- "$tmp"
+          say "sudo accepts your face. Turn off with: face-unlock pam sudo off"
+          ;;
+        off)
+          sudo_face_on || return 0
+          # Delete only a complete begin..end block. A missing end marker would
+          # make sed delete to the end of the file.
+          local begin end tmp
+          begin=$(grep -n '^# face-unlock begin' "$PAM_DIR/sudo" | head -n1 | cut -d: -f1 || true)
+          end=$(grep -n '^# face-unlock end' "$PAM_DIR/sudo" | head -n1 | cut -d: -f1 || true)
+          [[ -n $begin && -n $end ]] && (( end > begin && end - begin <= 10 )) \
+            || die "face-unlock block in $PAM_DIR/sudo is damaged; edit it by hand (backup: sudo.face-unlock-backup)"
+          tmp=$(mktemp)
+          sed "${begin},${end}d" "$PAM_DIR/sudo" >"$tmp"
+          install_root_file "$tmp" "$PAM_DIR/sudo" || { rm -f -- "$tmp"; die "could not write $PAM_DIR/sudo"; }
+          rm -f -- "$tmp"
+          sudo rm -f "$PAM_DIR/sudo.face-unlock-backup"
+          say "sudo uses the password only."
+          ;;
+        *) die "usage: face-unlock pam sudo on|off" ;;
+      esac
+      ;;
+    *) die "usage: face-unlock pam [status|enable|disable|sudo on|off]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- lock screen
+# The lock screen plugin is the upstream omarchy.lock plugin plus one patch.
+# It is built again after each Omarchy update, so upstream fixes arrive.
+
+upstream_hash() {
+  (cd "$UPSTREAM_LOCK" && sha256sum Service.qml LockView.qml manifest.json | sha256sum | cut -c1-16)
+}
+
+lockscreen_applied() {
+  [[ -f $LOCK_PLUGIN_DIR/.face-unlock-upstream && -f $LOCK_PLUGIN_DIR/manifest.json ]]
+}
+
+shell_json_edit() { # shell_json_edit <jq filter> [--create]
+  if [[ ! -f $SHELL_JSON ]]; then
+    [[ ${2:-} == --create ]] || return 0
+    install -d -- "$(dirname -- "$SHELL_JSON")"
+    printf '{}\n' >"$SHELL_JSON"
+  fi
+  [[ -s $SHELL_JSON ]] || printf '{}\n' >"$SHELL_JSON"
+  local tmp
+  tmp=$(mktemp -- "$SHELL_JSON.XXXXXX")
+  if jq "$1" "$SHELL_JSON" >"$tmp" && [[ -s $tmp ]]; then
+    cp -a -- "$SHELL_JSON" "$SHELL_JSON.face-unlock-backup"
+    mv -f -- "$tmp" "$SHELL_JSON"
+  else
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+cmd_lockscreen() {
+  local sub=${1:-status}
+  [[ ${2:-} == --quiet ]] && QUIET=1
+  case $sub in
+    status)
+      if lockscreen_applied; then
+        local built current
+        built=$(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream")
+        current=$(upstream_hash)
+        say "Lock screen: $LOCK_PLUGIN_ID (built from upstream $built)"
+        [[ $built == "$current" ]] || say "Upstream changed ($current). Run: face-unlock lockscreen apply"
+      else
+        say "Lock screen: upstream omarchy.lock (no face UI)"
+      fi
+      ;;
+    apply)
+      [[ -d $UPSTREAM_LOCK ]] || die "upstream lock plugin not found: $UPSTREAM_LOCK"
+      local build
+      build=$(mktemp -d)
+      cp -a "$UPSTREAM_LOCK/." "$build/"
+      if ! patch -s -p1 -d "$build" --no-backup-if-mismatch -r - <"$LOCKSRC/face-unlock.patch" >/dev/null; then
+        rm -rf -- "$build"
+        # An old boeycorp.lock may not work with the new shell: go back to stock.
+        if lockscreen_applied; then QUIET=1 cmd_lockscreen remove; fi
+        notify critical "Face unlock" "The lock screen patch does not fit this Omarchy version. The stock lock screen is in use now. Password unlock works. Restart the shell: omarchy restart shell"
+        die "patch failed; stock lock screen restored"
+      fi
+      cp -a "$LOCKSRC/i18n" "$build/"
+      upstream_hash >"$build/.face-unlock-upstream"
+      rm -rf -- "$LOCK_PLUGIN_DIR"
+      install -d -- "$(dirname -- "$LOCK_PLUGIN_DIR")"
+      mv -- "$build" "$LOCK_PLUGIN_DIR"
+      shell_json_edit '
+        .disabledPlugins = (((.disabledPlugins // []) + ["omarchy.lock"]) | unique)
+        | .plugins = (((.plugins // []) | map(select(.id != "'"$LOCK_PLUGIN_ID"'"))) + [{"id":"'"$LOCK_PLUGIN_ID"'"}])
+      ' --create || { rm -rf -- "$LOCK_PLUGIN_DIR"; die "could not edit $SHELL_JSON; $LOCK_PLUGIN_ID not enabled"; }
+      say "Lock screen built from upstream $(upstream_hash). Restart the shell: omarchy restart shell"
+      ;;
+    remove)
+      shell_json_edit '
+        .disabledPlugins = ((.disabledPlugins // []) | map(select(. != "omarchy.lock")))
+        | .plugins = ((.plugins // []) | map(select(.id != "'"$LOCK_PLUGIN_ID"'")))
+      ' || true
+      rm -rf -- "$LOCK_PLUGIN_DIR"
+      say "Upstream lock screen restored. Restart the shell: omarchy restart shell"
+      ;;
+    *) die "usage: face-unlock lockscreen [status|apply|remove] [--quiet]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- selftest
+
+cmd_selftest() {
+  local json=0 fails=0 warns=0
+  [[ ${1:-} == --json ]] && json=1
+  local -a rows=()
+  check() { # check <PASS|WARN|FAIL> <name> <detail>
+    rows+=("$1"$'\t'"$2"$'\t'"${3//$'\t'/ }")
+    [[ $1 == FAIL ]] && fails=$((fails + 1))
+    [[ $1 == WARN ]] && warns=$((warns + 1))
+    return 0
+  }
+
+  command -v howdy >/dev/null && check PASS "howdy" "$(command -v howdy)" || check FAIL "howdy" "not installed (yay -S howdy-next)"
+  local found=0 d
+  for d in "${HOWDY_MODEL_DIRS[@]}"; do [[ -d $d ]] && found=1; done
+  (( found )) && check PASS "models dir" "present" || check FAIL "models dir" "run: sudo howdy download-models"
+  if [[ -f $MODEL_PINS ]]; then
+    if sudo -n true 2>/dev/null; then
+      sudo -n sha256sum --quiet --check "$MODEL_PINS" >/dev/null 2>&1 \
+        && check PASS "model hashes" "match pins" || check FAIL "model hashes" "do not match $MODEL_PINS"
+    else
+      check WARN "model hashes" "needs sudo: face-unlock models verify"
+    fi
+  else
+    check WARN "model hashes" "not pinned (face-unlock models pin)"
+  fi
+  enrolled && check PASS "enrolled" "$USER_NAME" || check FAIL "enrolled" "run: face-unlock enroll"
+
+  local ir=${FU_CONFIG[ir_device]}
+  if [[ -e $ir ]]; then
+    if command -v v4l2-ctl >/dev/null && v4l2-ctl -d "$ir" --list-formats 2>/dev/null | grep -q GREY; then
+      check PASS "IR camera" "$ir -> $(readlink -f "$ir") (GREY)"
+    else
+      check WARN "IR camera" "$ir exists, but no GREY format seen"
+    fi
+  else
+    check FAIL "IR camera" "$ir not found (face-unlock config set ir_device ...)"
+  fi
+  [[ -e ${FU_CONFIG[rgb_device]} ]] && check PASS "RGB camera" "${FU_CONFIG[rgb_device]}" \
+    || check WARN "RGB camera" "not found (snapshots off)"
+  systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null \
+    && check PASS "IR emitter" "service active" || check WARN "IR emitter" "service not active (not needed if the camera flashes IR by itself)"
+
+  pam_installed && check PASS "PAM include" "$PAM_DIR/face-unlock" || check FAIL "PAM include" "run: face-unlock pam enable"
+  grep -qs '@LIBDIR@' "$PAM_DIR/face-unlock" && check FAIL "PAM include" "placeholder not replaced"
+  [[ -x $LIBDIR/pam-gate ]] && check PASS "PAM gate" "$LIBDIR/pam-gate" || check FAIL "PAM gate" "missing or not executable"
+  grep -qs '^[^#]*pam_howdy' "$PAM_DIR/omarchy-lock-password" \
+    && check FAIL "password stack" "pam_howdy in omarchy-lock-password: remove it" \
+    || check PASS "password stack" "password only"
+  sudo_face_on \
+    && check WARN "sudo" "face allowed for sudo" || check PASS "sudo" "password only"
+
+  if lockscreen_applied; then
+    [[ $(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream") == "$(upstream_hash 2>/dev/null || true)" ]] \
+      && check PASS "lock screen" "$LOCK_PLUGIN_ID matches upstream" \
+      || check WARN "lock screen" "upstream changed: face-unlock lockscreen apply"
+  else
+    check WARN "lock screen" "upstream plugin (no face UI): face-unlock lockscreen apply"
+  fi
+  [[ -x $HOME/.config/omarchy/hooks/post-update.d/face-unlock.hook ]] \
+    && check PASS "update hook" "installed" || check WARN "update hook" "missing: face-unlock setup"
+  [[ -e $HOME/.local/bin/fprintd-list ]] && check WARN "old shim" "remove ~/.local/bin/fprintd-list"
+  [[ -e $HOME/.local/bin/omarchy-system-lock ]] && check WARN "old wrapper" "remove ~/.local/bin/omarchy-system-lock"
+  [[ -e /usr/local/bin/omarchy-face-unlock-delay ]] && check WARN "old delay script" "remove /usr/local/bin/omarchy-face-unlock-delay"
+
+  local f
+  [[ -f $CONFIG_FILE ]] && check PASS "config" "$CONFIG_FILE" || check WARN "config" "defaults in use"
+  if [[ -f $CONFIG_FILE ]]; then
+    while IFS= read -r f; do check WARN "config" "ignored line: $f"; done < <(
+      grep -vE '^[[:space:]]*(#|$)' "$CONFIG_FILE" | while IFS= read -r line; do
+        if [[ $line =~ ^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*([^[:space:]#]+)[[:space:]]*(#.*)?$ ]] \
+           && fu_validate "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then continue; fi
+        printf '%s\n' "$line"
+      done)
+  fi
+  [[ ${FU_CONFIG[lockout_failures]} -le 10 ]] || check WARN "lockout" "more than 10 failures allowed"
+
+  if [[ ${FU_CONFIG[attention]} == true ]]; then
+    attention_active && check PASS "attention" "running" || check FAIL "attention" "on, but the service is not running"
+  else
+    check PASS "attention" "off"
+  fi
+  if [[ -d $SNAP_DIR ]]; then
+    [[ $(stat -c %a -- "$SNAP_DIR") == 700 ]] && check PASS "snapshot dir" "mode 700" \
+      || check FAIL "snapshot dir" "not mode 700: chmod 700 $SNAP_DIR"
+  fi
+
+  if (( json )); then
+    printf '%s\n' "${rows[@]}" | jq -R 'split("\t") | {result:.[0], check:.[1], detail:.[2]}' | jq -s \
+      --argjson fails "$fails" --argjson warns "$warns" '{fails:$fails, warns:$warns, checks:.}'
+  else
+    local r res name detail
+    for r in "${rows[@]}"; do
+      IFS=$'\t' read -r res name detail <<<"$r"
+      printf '%-5s %-16s %s\n' "$res" "$name" "$detail"
+    done
+    printf '\n%d failed, %d warning(s)\n' "$fails" "$warns"
+  fi
+  (( fails == 0 ))
+}
+
+# ---------------------------------------------------------------- profiles, sensitivity, tests
+
+HOWDY_CONFIG=/etc/howdy/config.ini
+PROFILE_CACHE="$STATE_DIR/profiles.json"
+
+# Howdy lists models only as root. `profiles list` refreshes a cache that the
+# settings window can read without sudo.
+cmd_profiles() {
+  case ${1:-list} in
+    list)
+      command -v howdy >/dev/null || die "howdy is not installed"
+      local out tmp
+      # Ask for the password first, so a wrong password is never read as
+      # "no models".
+      sudo -v || die "sudo failed"
+      out=$(sudo howdy list -U "$USER_NAME" --plain 2>&1 </dev/null) || true
+      install -d -m 700 -- "$STATE_DIR"
+      tmp=$(mktemp -- "$PROFILE_CACHE.XXXXXX")
+      # Each model line: ID,DATE,LABEL (the label may contain commas).
+      printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | awk -F',' '
+        $1 ~ /^[[:space:]]*[0-9]+[[:space:]]*$/ && NF >= 3 {
+          id = $1; gsub(/[[:space:]]/, "", id); date = $2
+          label = $3; for (i = 4; i <= NF; i++) label = label "," $i
+          printf "%s\t%s\t%s\n", id, date, label
+        }' | jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {id: (.[0] | tonumber), date: .[1], label: .[2]})' >"$tmp"
+      mv -fT -- "$tmp" "$PROFILE_CACHE"
+      if [[ $(jq length "$PROFILE_CACHE") == 0 ]]; then rm -f -- "$STATE_DIR/enrolled"; else date -Is >"$STATE_DIR/enrolled"; fi
+      if [[ ${2:-} == --json ]]; then cat "$PROFILE_CACHE"; else sudo howdy list -U "$USER_NAME" </dev/null || true; fi
+      ;;
+    cached) [[ -f $PROFILE_CACHE ]] && cat "$PROFILE_CACHE" || echo "[]" ;;
+    remove)
+      [[ ${2:-} =~ ^[0-9]+$ ]] || die "usage: face-unlock profiles remove <id>"
+      sudo howdy remove -U "$USER_NAME" -y "$2" </dev/null && cmd_profiles list >/dev/null
+      ;;
+    *) die "usage: face-unlock profiles [list [--json]|cached|remove <id>]" ;;
+  esac
+}
+
+# howdy-next compares faces with SFace. sface_threshold is a cosine score:
+# a HIGHER value is STRICTER. The default is 0.6942.
+cmd_sensitivity() {
+  local v=${1:-}
+  case $v in
+    "")
+      local cur
+      cur=$(sudo -n sed -n 's/^[[:space:]]*sface_threshold[[:space:]]*=[[:space:]]*\([0-9.]*\).*/\1/p' "$HOWDY_CONFIG" 2>/dev/null </dev/null | head -n1 || true)
+      [[ -z $cur && -f $STATE_DIR/sensitivity ]] && cur=$(<"$STATE_DIR/sensitivity")
+      echo "${cur:-unknown}"
+      return
+      ;;
+    strict) v=0.75 ;;
+    balanced) v=0.6942 ;;
+    lenient) v=0.64 ;;
+  esac
+  [[ $v =~ ^0\.[0-9]{1,4}$ ]] || die "usage: face-unlock sensitivity [strict|balanced|lenient|0.5-0.95]"
+  awk -v x="$v" 'BEGIN { exit !(x >= 0.5 && x <= 0.95) }' || die "threshold must be 0.5-0.95 (higher is stricter)"
+  sudo howdy set sface_threshold "$v" >/dev/null && say "Howdy sface_threshold = $v (higher is stricter)"
+  # /etc/howdy is root-only: keep a copy the settings window can read.
+  install -d -m 700 -- "$STATE_DIR"
+  printf '%s\n' "$v" >"$STATE_DIR/sensitivity"
+}
+
+cmd_sound() {
+  [[ ${1:-} == test && ${2:-} =~ ^(match|reject)$ ]] || die "usage: face-unlock sound test match|reject"
+  local file="$SHAREDIR/sounds/$2.wav"
+  pw-play "$file" 2>/dev/null || paplay "$file"
+}
+
+cmd_camera() {
+  [[ ${1:-test} == test ]] || die "usage: face-unlock camera test"
+  sudo howdy test
+}
+
+cmd_preview() {
+  local state=${1:-scanning}
+  omarchy-shell lock previewFace "$state"
+}
+
+cmd_lockout() {
+  case ${1:-status} in
+    status) echo "$(lockout_remaining)s" ;;
+    clear)
+      ensure_rundir
+      fu_write_state "$RUN_DIR/state" "$USER_ID" "failures=0
+lockout_until=0"
+      say "Lockout cleared."
+      ;;
+    *) die "usage: face-unlock lockout [status|clear]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- setup
+
+cmd_setup() {
+  install -d -m 700 -- "$CONFIG_DIR" "$STATE_DIR"
+  [[ -f $CONFIG_FILE ]] || install -m 600 -- "$SHAREDIR/config.default" "$CONFIG_FILE"
+  local hooks="$HOME/.config/omarchy/hooks/post-update.d"
+  install -d -- "$hooks"
+  install -m 755 -- "$SHAREDIR/hooks/face-unlock.hook" "$hooks/face-unlock.hook"
+  install -d -- "$HOME/.config/omarchy/plugins"
+  if [[ -d $PLUGINSRC/$BAR_PLUGIN_ID ]]; then
+    rm -rf -- "$HOME/.config/omarchy/plugins/$BAR_PLUGIN_ID"
+    cp -a -- "$PLUGINSRC/$BAR_PLUGIN_ID" "$HOME/.config/omarchy/plugins/"
+  fi
+  local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  install -d -- "$unit_dir"
+  sed -e "s|@LIBDIR@|$LIBDIR|g" -e "s|@SHAREDIR@|$SHAREDIR|g" \
+    "$SHAREDIR/systemd/face-unlock-attention.service" >"$unit_dir/face-unlock-attention.service"
+  systemctl --user daemon-reload 2>/dev/null || true
+  cmd_lockscreen apply
+  say ""
+  say "Next steps:"
+  say "  1. face-unlock pam enable      (needs sudo)"
+  say "  2. face-unlock enroll"
+  say "  3. face-unlock models pin      (needs sudo)"
+  say "  4. omarchy bar put $BAR_PLUGIN_ID --section right"
+  say "  5. omarchy restart shell"
+  say "  6. face-unlock selftest"
+
+}
+
+cmd_help() {
+  cat <<EOF
+face-unlock $FU_VERSION: face unlock for the Omarchy lock screen
+
+Usage: face-unlock <command> [args]
+
+  setup                     Install the user parts (config, lock screen, hook, bar widget)
+  status [--json [--full]]  Show the current state
+  settings                  Open the bar panel on the Unlock tab
+  selftest [--json]         Check every part and print PASS/WARN/FAIL
+  enroll [--no-guide]       Enroll 5 head poses with a pose guide
+  lock [--panic]            Lock. --panic: password only until the next unlock
+  config [list|get|set|reset|path]
+  attention [on|off|toggle|status]   Lock when you leave (off by default)
+  snapshots [list|open|purge]
+  models [pin|verify]       Pin and check SHA-256 hashes of the Howdy models
+  pam [status|enable|disable|sudo on|off]
+  lockscreen [status|apply|remove]
+  profiles [list|remove <id>]  List or remove enrolled face models
+  sensitivity [strict|balanced|lenient|<n>]  Howdy sface_threshold (higher is stricter)
+  sound test match|reject   Play a sound
+  camera test               Open the IR camera with face tracking (sudo howdy test)
+  preview [state]           Show the lock screen in a face state, without a lock
+  lockout [status|clear]    Show or clear a face lockout
+  probe                     Used by the lock screen
+  hook <event>              Used by the lock screen
+EOF
+}
+
+case ${1:-help} in
+  status) shift; cmd_status "$@" ;;
+  probe) cmd_probe ;;
+  lock) shift; cmd_lock "$@" ;;
+  hook) shift; cmd_hook "$@" ;;
+  config) shift; cmd_config "$@" ;;
+  attention) shift; cmd_attention "$@" ;;
+  snapshots) shift; cmd_snapshots "$@" ;;
+  enroll) shift; cmd_enroll "$@" ;;
+  models) shift; cmd_models "$@" ;;
+  pam) shift; cmd_pam "$@" ;;
+  lockscreen) shift; cmd_lockscreen "$@" ;;
+  selftest) shift; cmd_selftest "$@" ;;
+  profiles) shift; cmd_profiles "$@" ;;
+  sensitivity) shift; cmd_sensitivity "$@" ;;
+  sound) shift; cmd_sound "$@" ;;
+  camera) shift; cmd_camera "$@" ;;
+  preview) shift; cmd_preview "$@" ;;
+  lockout) shift; cmd_lockout "$@" ;;
+  settings) omarchy-shell boeycorp.face-unlock settings ;;
+  setup) cmd_setup ;;
+  version|--version) echo "$FU_VERSION" ;;
+  help|-h|--help) cmd_help ;;
+  *) cmd_help >&2; exit 1 ;;
+esac

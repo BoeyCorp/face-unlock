@@ -1,0 +1,95 @@
+#!/usr/bin/bash -p
+# face-unlock PAM gate. pam_exec runs this before and after pam_howdy.
+#
+#   pam-gate check   exit 0 when a face scan is allowed now, else exit 1
+#   pam-gate fail    record a failed scan, start a lockout at the limit, exit 1
+#   pam-gate pass    clear the failure count, exit 0
+#
+# Every unlock decision is made here or in pam_howdy. The lock screen plugin
+# only shows the state. If the shell restarts, the rules stay in force.
+#
+# The lock screen runs PAM as the user, so this script normally runs as the
+# user. Under sudo it starts as root and drops to the user at once.
+
+set -uo pipefail
+PATH=/usr/local/bin:/usr/bin:/bin
+umask 077
+
+SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
+LIBDIR=$(dirname -- "$SELF")
+# shellcheck source=common.sh
+source "$LIBDIR/common.sh" || exit 1
+
+mode=${1:-}
+user=${PAM_USER:-}
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,31}\$?$ ]] || exit 1
+
+uid=$(id -u -- "$user" 2>/dev/null) || exit 1
+gid=$(id -g -- "$user" 2>/dev/null) || exit 1
+
+# Under sudo this runs as root. Drop to the user before any file in the
+# user's home or runtime directory is read or written, so a symlink there
+# can never make root write somewhere else.
+if (( EUID == 0 )); then
+  (( uid != 0 )) || exit 1
+  exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all -- \
+    /usr/bin/env -i PATH="$PATH" PAM_USER="$user" PAM_SERVICE="${PAM_SERVICE:-}" /usr/bin/bash -p -- "$SELF" "$mode"
+fi
+home=$(fu_user_home "$user")
+[[ -n $home ]] || exit 1
+
+fu_load_config "$home/.config/face-unlock/config"
+rundir=$(fu_runtime_dir "$uid")
+state="$rundir/state"
+now=$(date +%s)
+
+ensure_rundir() {
+  if [[ ! -e $rundir && ! -L $rundir ]]; then
+    [[ -d /run/user/$uid ]] || return 1
+    mkdir -m 700 -- "$rundir" 2>/dev/null || return 1
+  fi
+  fu_safe_dir "$rundir" "$uid"
+}
+
+case $mode in
+  check)
+    [[ ${FU_CONFIG[enabled]} == true ]] || exit 1
+    # Without a runtime directory, failures cannot be counted: refuse.
+    [[ -d /run/user/$uid ]] || exit 1
+    # Never wake the camera inside a closed lid.
+    if command -v omarchy-hw-laptop-closed >/dev/null && omarchy-hw-laptop-closed; then
+      exit 1
+    fi
+    # Lockdown and lockout files live in a directory only the user can write.
+    # Somebody at the lock screen cannot change them.
+    if [[ -e $rundir || -L $rundir ]]; then
+      fu_safe_dir "$rundir" "$uid" || exit 1
+      [[ -e $rundir/lockdown ]] && exit 1
+      until=$(fu_read_kv "$state" lockout_until)
+      (( now < until )) && exit 1
+    fi
+    exit 0
+    ;;
+  fail)
+    ensure_rundir || exit 1
+    failures=$(( $(fu_read_kv "$state" failures) + 1 ))
+    until=0
+    if (( failures >= FU_CONFIG[lockout_failures] )); then
+      until=$(( now + FU_CONFIG[lockout_seconds] ))
+      failures=0
+    fi
+    fu_write_state "$state" "$uid" "failures=$failures
+lockout_until=$until"
+    exit 1
+    ;;
+  pass)
+    if ensure_rundir; then
+      fu_write_state "$state" "$uid" "failures=0
+lockout_until=0"
+    fi
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac

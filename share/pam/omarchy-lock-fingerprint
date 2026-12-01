@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Written by face-unlock. The Omarchy lock screen runs this stack in the
+# background while the password field stays ready. Password unlock uses
+# omarchy-lock-password, which face-unlock never changes.
+auth     include   face-unlock
+account  include   system-local-login

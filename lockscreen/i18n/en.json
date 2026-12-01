@@ -1,0 +1,11 @@
+{
+  "face.ready": "Look at the camera",
+  "face.waiting": "Face scan starts in a moment",
+  "face.scanning": "Looking for you",
+  "face.matched": "Face recognized",
+  "face.rejected": "Face not recognized",
+  "face.paused": "Face scan paused. Press Enter to scan",
+  "face.lockout": { "one": "Face unlock off for %1 minute. Use your password", "other": "Face unlock off for %1 minutes. Use your password" },
+  "face.lockdown": "Lockdown. Password required",
+  "face.unavailable": "Camera not available. Use your password"
+}

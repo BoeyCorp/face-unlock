@@ -1,0 +1,113 @@
+/* face-unlock colour mockups. Sizes are the real panel sizes (Agent Hub
+   metrics); body zoom 2 renders them sharp. Colours: Tokyo Night theme. */
+:root {
+  --bg: #1a1b26; --page: #0e0e14;
+  --fg: #a9b1d6; --bright: #c0caf5; --dim: #737aa2;
+  --card: rgba(169, 177, 214, 0.055); --card-border: rgba(169, 177, 214, 0.05);
+  --track: rgba(169, 177, 214, 0.24); --track-soft: rgba(169, 177, 214, 0.12); --outline: rgba(169, 177, 214, 0.18);
+  --accent: #7aa2f7; --green: #9ece6a; --cyan: #0db9d7; --magenta: #ad8ee6;
+  --orange: #eb927b; --yellow: #e0af68; --red: #f7768e;
+  --font: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--page); font-family: var(--font); color: var(--fg); }
+body { zoom: 2; }
+.sheet { padding: 14px 16px; }
+.sheet-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.sheet-title { font-size: 14px; font-weight: 700; color: var(--bright); }
+.sheet-desc { font-size: 9px; color: var(--dim); }
+.row { display: flex; gap: 14px; align-items: flex-start; }
+.lab { font-size: 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin: 0 0 5px 2px; }
+
+/* KeyboardPanel frame */
+.panel { width: 482px; background: var(--bg); border: 2px solid var(--accent); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+
+/* Header (Agent Hub): padding 8, title 13, subtitle 9, 22x22 buttons */
+.hdr { background: var(--card); border: 1px solid var(--card-border); border-radius: 8px; padding: 8px; display: flex; align-items: center; gap: 6px; }
+.hdr-text { flex: 1; }
+.hdr-title { font-size: 13px; font-weight: 700; color: var(--bright); }
+.hdr-sub { font-size: 9px; color: var(--dim); margin-top: 1px; }
+.ibtn { width: 22px; height: 22px; border-radius: 3px; background: var(--track); display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--bright); }
+
+/* Tab bar: 28 high. Item 1: each tab has its area colour. */
+.tabs { height: 28px; background: var(--track); border: 1px solid var(--outline); border-radius: 4px; padding: 2px; display: flex; gap: 2px; }
+.tab { flex: 1; border-radius: 3px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 10px; color: var(--dim); }
+.tab .tdot { font-size: 10px; }
+.tab.sel { color: #fff; font-weight: 700; }
+.tab.sel .tdot { color: #fff !important; }
+
+/* Section card: padding 10, title 11, subtitle 9 */
+.card { background: var(--card); border: 1px solid var(--card-border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.card.danger { border-color: rgba(247, 118, 142, .45); }
+.card-head { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.card-icon { font-size: 12px; width: 14px; text-align: center; }
+.card-title { flex: 1; font-size: 11px; font-weight: 700; }
+.card-sub { font-size: 9px; color: var(--dim); line-height: 1.35; }
+
+/* Item 8: tinted badges (Agent Hub style) */
+.badge { height: 18px; padding: 0 5px; border-radius: 3px; font-size: 8px; font-weight: 700; display: inline-flex; align-items: center; border: 1px solid; }
+
+/* rows */
+.r { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--bright); }
+.r .grow { flex: 1; }
+.note { font-size: 9px; color: var(--dim); line-height: 1.35; }
+.cb { width: 14px; height: 14px; border: 1px solid #565f89; border-radius: 2px; display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--bright); }
+.cb.on { background: rgba(122, 162, 247, .25); border-color: var(--accent); }
+.btn { font-size: 10px; color: var(--bright); padding: 4px 8px; border-radius: 3px; display: inline-flex; gap: 6px; align-items: center; }
+.btn i { font-style: normal; }
+.btns { display: flex; flex-wrap: wrap; gap: 4px; }
+.kv { display: flex; font-size: 10px; } .kv .k { color: var(--dim); flex: 1; }
+
+/* Stat blocks: 46 high, track fill, value 13, label 8 */
+.stats { display: flex; gap: 6px; }
+.stat { flex: 1; height: 46px; border-radius: 4px; background: var(--track); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.stat b { font-size: 13px; } .stat span { font-size: 8px; color: var(--dim); }
+
+/* Item 3: hero status badge */
+.hero { display: flex; align-items: center; gap: 14px; }
+.ring { width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 30px; position: relative; flex: none; }
+.ring::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 1px solid; border-color: inherit; opacity: .35; }
+.hero-text b { display: block; font-size: 15px; }
+.hero-text span { font-size: 9px; color: var(--dim); }
+
+/* Item 2: progress bars */
+.bar-label { display: flex; font-size: 10px; color: var(--bright); }
+.bar-label .grow { flex: 1; } .bar-label .v { font-weight: 700; }
+.bar { height: 6px; border-radius: 3px; background: var(--track-soft); position: relative; overflow: hidden; }
+.bar > div { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 3px; }
+.segs { display: flex; gap: 3px; } .segs div { flex: 1; height: 6px; border-radius: 2px; background: var(--track-soft); }
+.bar-foot { display: flex; font-size: 8px; color: var(--dim); } .bar-foot .grow { flex: 1; }
+
+/* Item 4: health chips */
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { font-size: 8px; font-weight: 700; padding: 2px 6px; border-radius: 3px; border: 1px solid; display: inline-flex; gap: 4px; align-items: center; }
+
+/* Item 5: pose map */
+.posewrap { display: flex; gap: 12px; align-items: center; }
+.pose { display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 30px); gap: 4px; }
+.pc { border-radius: 4px; background: var(--track-soft); display: flex; align-items: center; justify-content: center; font-size: 11px; }
+.pc.on { background: rgba(122, 162, 247, .22); color: var(--accent); border: 1px solid rgba(122, 162, 247, .55); }
+.pc.off { background: transparent; }
+.pose-list { flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 9px; }
+.pose-list div { display: flex; gap: 6px; } .pose-list .d { color: var(--dim); }
+
+/* Item 6: strictness slider */
+.slider { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--green), var(--yellow) 55%, var(--red)); margin: 10px 0 2px; }
+.marker { position: absolute; top: -4px; width: 4px; height: 16px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 2px var(--bg); transform: translateX(-2px); }
+.marker-tag { position: absolute; top: -17px; font-size: 8px; font-weight: 700; color: var(--bright); transform: translateX(-50%); white-space: nowrap; }
+.ticks { position: relative; height: 12px; font-size: 8px; color: var(--dim); }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+
+/* Item 7: presence light */
+.presence { display: flex; align-items: center; gap: 10px; }
+.light { width: 14px; height: 14px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px rgba(158, 206, 106, .22), 0 0 10px 2px rgba(158, 206, 106, .55); flex: none; }
+.light.off { background: #565f89; box-shadow: none; }
+
+/* legend */
+.legend { width: 482px; background: var(--bg); border: 1px solid var(--outline); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.lg { display: flex; gap: 8px; font-size: 10px; line-height: 1.4; }
+.lg b { color: var(--bright); width: 16px; flex: none; }
+.lg span { color: var(--fg); }
+.swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.sw { font-size: 9px; display: flex; align-items: center; gap: 4px; }
+.sw i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }

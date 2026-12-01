@@ -1,0 +1,542 @@
+diff -ruN a/LockView.qml b/LockView.qml
+--- a/LockView.qml	2026-12-01 07:22:43.000000000 +0800
++++ b/LockView.qml	2026-12-01 12:15:12.999496527 +0800
+@@ -22,6 +22,13 @@
+   property string passwordText: ""
+   property bool syncingPasswordText: false
+   property bool viewReady: false
++  // face-unlock state, from Service.qml. Display only.
++  property bool faceMode: false
++  property string faceState: "off"
++  property int faceLockoutSeconds: 0
++  property int faceScanAttempts: 2
++  property int faceAttempts: 0
++  readonly property bool faceActive: faceMode && faceState !== "off" && !fingerprintUnavailable
+ 
+   readonly property string placeholderText: Commons.I18n.t("lock.enterPassword")
+   readonly property int fieldWidth: 381
+@@ -51,6 +58,45 @@
+   signal passwordTextEdited(string password)
+   signal clearFailureRequested()
+   signal wakeRequested()
++  signal rescanRequested()
++
++  Commons.Translations { id: faceStrings; directory: Qt.resolvedUrl("i18n") }
++
++  function faceStatusText(state) {
++    switch (state) {
++    case "waiting": return faceStrings.t("face.waiting")
++    case "scanning": return faceStrings.t("face.scanning")
++    case "matched": return faceStrings.t("face.matched")
++    case "rejected": return faceStrings.t("face.rejected")
++    case "paused": return faceStrings.t("face.paused")
++    case "lockout":
++      var minutes = Math.max(1, Math.ceil(faceLockoutSeconds / 60))
++      return faceStrings.tn("face.lockout", minutes).arg(Commons.I18n.formatNumber(minutes))
++    case "lockdown": return faceStrings.t("face.lockdown")
++    default: return faceStrings.t("face.ready")
++    }
++  }
++
++  function faceStatusColor(state) {
++    switch (state) {
++    case "matched": return Commons.Color.accent
++    case "rejected":
++    case "lockdown": return Commons.Color.lock.textError
++    case "lockout": return Commons.Color.warning
++    case "scanning": return Commons.Color.lock.borderActive
++    default: return Commons.Color.lock.placeholder
++    }
++  }
++
++  function faceGlyph(state) {
++    switch (state) {
++    case "matched": return "\u{F05E0}"
++    case "rejected": return "\u{F0159}"
++    case "lockout": return "\u{F051F}"
++    case "lockdown": return "\u{F099D}"
++    default: return "\u{F0C7B}"
++    }
++  }
+ 
+   function forcePasswordFocus() {
+     passwordInput.forceActiveFocus()
+@@ -224,6 +270,7 @@
+           var submitted = root.passwordText
+           root.passwordTextEdited("")
+           if (submitted.length > 0) root.submitPassword(submitted)
++          else if (root.faceMode && root.faceState !== "off") root.rescanRequested()
+         }
+ 
+         Keys.onPressed: function(event) {
+@@ -266,8 +313,9 @@
+         anchors.rightMargin: inputField.borderRight + 18
+         anchors.verticalCenter: parent.verticalCenter
+         visible: root.fingerprintConfigured
+-        text: root.fingerprintUnavailable ? "󰺱" : "󰈷"
+-        color: root.fingerprintUnavailable ? Commons.Color.lock.textError : Commons.Color.lock.placeholder
++        text: root.fingerprintUnavailable ? "󰺱" : (root.faceMode ? root.faceGlyph(root.faceState) : "󰈷")
++        color: root.fingerprintUnavailable ? Commons.Color.lock.textError
++          : (root.faceMode ? root.faceStatusColor(root.faceState) : Commons.Color.lock.placeholder)
+         font.family: Style.font.family
+         font.pixelSize: Math.round(root.fieldFontSize * 1.1)
+         horizontalAlignment: Text.AlignHCenter
+@@ -275,6 +323,54 @@
+       }
+     }
+ 
++    // face-unlock status capsule (design A). @FACE_UI_START@
++    Rectangle {
++      id: faceCapsule
++      objectName: "faceStatus"
++      anchors.top: inputField.bottom
++      anchors.topMargin: 18
++      anchors.horizontalCenter: inputField.horizontalCenter
++      visible: root.faceActive
++      width: faceRow.implicitWidth + 32
++      height: faceRow.implicitHeight + 14
++      radius: height / 2
++      color: Commons.Color.lock.background
++      border.width: 1
++      border.color: root.faceStatusColor(root.faceState)
++      Behavior on border.color { ColorAnimation { duration: Style.duration(180) } }
++
++      SequentialAnimation on opacity {
++        running: root.faceState === "scanning" && !Style.reduceMotion
++        loops: Animation.Infinite
++        onStopped: faceCapsule.opacity = 1
++        NumberAnimation { to: 0.55; duration: Style.duration(700); easing.type: Easing.InOutSine }
++        NumberAnimation { to: 1; duration: Style.duration(700); easing.type: Easing.InOutSine }
++      }
++
++      Row {
++        id: faceRow
++        anchors.centerIn: parent
++        spacing: 10
++        Text {
++          textFormat: Text.PlainText
++          anchors.verticalCenter: parent.verticalCenter
++          text: root.faceGlyph(root.faceState)
++          color: root.faceStatusColor(root.faceState)
++          font.family: Style.font.family
++          font.pixelSize: Style.font.heading
++        }
++        Text {
++          textFormat: Text.PlainText
++          anchors.verticalCenter: parent.verticalCenter
++          text: root.faceStatusText(root.faceState)
++          color: root.faceState === "ready" || root.faceState === "waiting" ? Commons.Color.lock.placeholder : Commons.Color.lock.text
++          font.family: Style.font.family
++          font.pixelSize: Style.font.body
++        }
++      }
++    }
++    // @FACE_UI_END@
++
+     // The crossed-out icon has no meaning to a user who has never seen it — it
+     // is not intuitive that it signals a broken reader — so the words carry the
+     // explanation and the icon only reinforces it.
+@@ -285,7 +381,7 @@
+       anchors.topMargin: 18
+       anchors.horizontalCenter: inputField.horizontalCenter
+       visible: root.fingerprintConfigured && root.fingerprintUnavailable
+-      text: Commons.I18n.t("lock.fingerprintUnavailable")
++      text: root.faceMode ? faceStrings.t("face.unavailable") : Commons.I18n.t("lock.fingerprintUnavailable")
+       color: Commons.Color.lock.textError
+       font.family: Style.font.family
+       font.pixelSize: Style.font.heading
+diff -ruN a/manifest.json b/manifest.json
+--- a/manifest.json	2026-12-01 07:22:43.000000000 +0800
++++ b/manifest.json	2026-12-01 12:15:12.999558144 +0800
+@@ -1,14 +1,15 @@
+ {
+   "schemaVersion": 1,
+-  "id": "omarchy.lock",
+-  "name": "Lock Screen",
++  "id": "boeycorp.lock",
++  "name": "Lock Screen (Face Unlock)",
+   "version": "1.0.0",
+-  "author": "Omarchy",
+-  "description": "Quickshell session lock with separate password and fingerprint PAM flows.",
++  "author": "BoeyCorp",
++  "description": "The Omarchy lock screen plus the face-unlock patch: Howdy face unlock with a grace period, lockdown, lockout and a scan limit.",
+   "omarchy": {
+     "capabilities": [
+       "authentication"
+-    ]
++    ],
++    "clonedFrom": "omarchy.lock"
+   },
+   "kinds": [
+     "service"
+diff -ruN a/Service.qml b/Service.qml
+--- a/Service.qml	2026-12-01 07:22:43.000000000 +0800
++++ b/Service.qml	2026-12-01 12:15:13.014770885 +0800
+@@ -59,6 +59,34 @@
+   property string backgroundSignature: ""
+   property string lastEvent: "init"
+   property string lastEventAt: ""
++
++  // face-unlock: display state only. The PAM gate (pam-gate) makes every
++  // unlock decision, so a shell restart can never weaken the rules.
++  property bool faceMode: false
++  property bool faceGraceActive: false
++  property bool faceScanPaused: false
++  property bool faceLockdown: false
++  property int faceLockoutSeconds: 0
++  property int faceAttempts: 0
++  property int faceScanAttempts: 2
++  property int faceGraceMs: 4000
++  property bool faceMatched: false
++  property bool faceRejected: false
++  property double faceLockStartedMs: 0
++  property bool faceStatusPending: false
++  property string unlockMethod: "password"
++  property string previewFaceState: "off"
++  readonly property string faceState: {
++    if (!faceMode || !fingerprintConfigured) return "off"
++    if (faceMatched) return "matched"
++    if (faceLockdown) return "lockdown"
++    if (faceLockoutSeconds > 0) return "lockout"
++    if (faceRejected) return "rejected"
++    if (faceGraceActive) return "waiting"
++    if (faceScanPaused) return "paused"
++    if (fingerprintAuthenticating) return "scanning"
++    return "ready"
++  }
+   readonly property bool videoBackground: Util.isVideoPath(backgroundPath)
+   property bool strandedLock: false
+   property bool strandedLockResolved: false
+@@ -169,6 +197,8 @@
+   function applyFingerprintProbe(text) {
+     var status = FingerprintModel.classifyProbe(text)
+     if (status === "unknown") {
++      // Keep faceMode: a probe error must not turn the face flow into the
++      // fingerprint flow (no grace, no scan limit) while scans continue.
+       if (fingerprintConfigured) return
+       fingerprintProbeStreak += 1
+       if (lockRequested) {
+@@ -179,6 +209,7 @@
+     }
+     fingerprintProbeStreak = 0
+     fingerprintRecheckTimer.stop()
++    faceMode = status === "yes" && /#[0-9]+:[ \t]*face\b/.test(String(text || ""))
+     fingerprintConfigured = status === "yes"
+     if (lockRequested && fingerprintConfigured) {
+       // A pending retry already owns the next attempt.
+@@ -214,6 +245,16 @@
+     fingerprintProbeStreak = 0
+     fingerprintPaused = false
+     fingerprintSleptWhilePaused = false
++    faceGraceActive = false
++    faceScanPaused = false
++    faceAttempts = 0
++    faceMatched = false
++    faceRejected = false
++    faceLockdown = false
++    faceLockoutSeconds = 0
++    faceGraceTimer.stop()
++    faceRejectTimer.stop()
++    faceSuccessTimer.stop()
+     fingerprintRecheckTimer.stop()
+     fingerprintRetryTimer.stop()
+     fingerprintReachTimer.stop()
+@@ -230,6 +271,10 @@
+ 
+     resetAuthenticationState()
+     lockRequested = true
++    unlockMethod = "password"
++    faceLockStartedMs = Date.now()
++    faceGraceActive = true
++    refreshFaceStatus()
+     armBlankTimer()
+     logEvent("lock-requested")
+     queueSessionLock()
+@@ -254,6 +299,7 @@
+     sessionLock.locked = false
+     syncSessionLocked()
+     logEvent("unlocked")
++    Quickshell.execDetached(["face-unlock", "hook", "unlocked", unlockMethod])
+     runWake()
+   }
+ 
+@@ -284,6 +330,9 @@
+   function resumeFingerprint() {
+     if (!fingerprintPaused) return
+     fingerprintPaused = false
++    faceScanPaused = false
++    faceAttempts = 0
++    if (faceMode) refreshFaceStatus()
+     if (fingerprintSleptWhilePaused) {
+       fingerprintSleptWhilePaused = false
+       noteFingerprintResumed()
+@@ -348,6 +397,7 @@
+   // A suspended PAM conversation may be orphaned by the daemon restart.
+   function restartFingerprintAfterSleep() {
+     noteFingerprintResumed()
++    if (faceMode) refreshFaceStatus()
+     if (fingerprintAuthenticating || fingerprintPam.active) {
+       if (fingerprintPam.active) fingerprintPam.abort()
+       settleFingerprintAttempt()
+@@ -364,7 +414,11 @@
+ 
+   function submitPassword(value) {
+     var password = String(value || "")
+-    if (!lockRequested || authenticatingPassword || password.length === 0) return
++    if (!lockRequested || authenticatingPassword) return
++    if (password.length === 0) {
++      rescanFace()
++      return
++    }
+ 
+     runWake()
+     pendingPassword = password
+@@ -395,12 +449,14 @@
+ 
+     enteredPassword = ""
+     failedAttempts += 1
++    Quickshell.execDetached(["face-unlock", "hook", "password-failed"])
+     failureMessage = I18n.t("lock.authenticationFailed").arg(I18n.formatNumber(failedAttempts))
+     runWake()
+   }
+ 
+   function startFingerprint() {
+     if (!lockRequested || !sessionLock.secure || !fingerprintConfigured || fingerprintPaused) return
++    if (faceMode && (faceMatched || faceGraceActive || faceScanPaused || faceLockdown || faceLockoutSeconds > 0)) return
+     if (fingerprintPam.active || fingerprintAuthenticating) return
+ 
+     fingerprintAuthenticating = true
+@@ -470,12 +526,94 @@
+       // A match after a run of misses is the recovery too; the unlock resets
+       // the streak without settling, so log it here or it leaves no trace.
+       if (fingerprintUnreachedStreak > 0) logEvent("fingerprint-recovered: streak=" + fingerprintUnreachedStreak)
+-      finishUnlock()
++      if (faceMode) {
++        // Show the match for a moment, then unlock.
++        unlockMethod = "face"
++        faceMatched = true
++        fingerprintAuthenticating = false
++        faceSuccessTimer.restart()
++      } else {
++        finishUnlock()
++      }
+     } else {
++      if (faceMode && lockRequested && (result === PamResult.Failed || result === PamResult.MaxTries)) {
++        fingerprintAttemptReachedDevice = true
++        noteFaceRejected()
++      } else if (faceMode && lockRequested) {
++        // The gate refused (lockout, lockdown, lid) or the camera failed.
++        refreshFaceStatus()
++      }
+       settleFingerprintAttempt(result === PamResult.Error)
+     }
+   }
+ 
++  // face-unlock helpers.
++  function refreshFaceStatus() {
++    // A request during a run is queued: the newer state (a new lockout) must win.
++    if (faceStatusProc.running) { faceStatusPending = true; return }
++    faceStatusProc.running = true
++  }
++
++  function applyFaceStatus(exitCode, text) {
++    var status = null
++    if (exitCode === 0) {
++      try { status = JSON.parse(String(text || "")) } catch (e) { status = null }
++    }
++    if (status) {
++      faceLockdown = status.lockdown === true
++      faceLockoutSeconds = Math.max(0, Math.min(3600, Number(status.lockoutSeconds) || 0))
++      faceGraceMs = Math.max(0, Math.min(10, Number(status.graceSeconds) || 0)) * 1000
++      faceScanAttempts = Math.max(1, Math.min(10, Number(status.scanAttempts) || 2))
++    }
++    if (!lockRequested) return
++    if (faceGraceActive) {
++      if (faceGraceTimer.running) return
++      var remaining = faceGraceMs - (Date.now() - faceLockStartedMs)
++      if (faceLockdown || remaining <= 0) {
++        endFaceGrace()
++      } else {
++        faceGraceTimer.interval = remaining
++        faceGraceTimer.restart()
++      }
++      return
++    }
++    // A lockout that just ended leaves no retry armed: start one here.
++    // startFingerprint() refuses while paused, locked out, or in lockdown.
++    if (!fingerprintRetryTimer.running) startFingerprint()
++  }
++
++  function endFaceGrace() {
++    faceGraceActive = false
++    startFingerprint()
++  }
++
++  function noteFaceRejected() {
++    faceAttempts += 1
++    faceRejected = true
++    faceRejectTimer.restart()
++    Quickshell.execDetached(["face-unlock", "hook", "face-failed"])
++    if (faceAttempts >= faceScanAttempts) {
++      faceScanPaused = true
++      logEvent("face-paused: attempts=" + faceAttempts)
++    }
++    // A failure can start a lockout in the PAM gate.
++    refreshFaceStatus()
++  }
++
++  function rescanFace() {
++    if (!faceMode || !fingerprintConfigured || faceMatched) return
++    runWake()
++    fingerprintUnreachedStreak = 0
++    faceScanPaused = false
++    faceAttempts = 0
++    faceGraceActive = false
++    faceGraceTimer.stop()
++    refreshFaceStatus()
++    if (fingerprintPam.active || fingerprintAuthenticating) return
++    fingerprintRetryTimer.stop()
++    startFingerprint()
++  }
++
+   WlSessionLock {
+     id: sessionLock
+ 
+@@ -536,7 +674,13 @@
+         loadBackground: root.locked
+         passwordText: root.enteredPassword
+         onPasswordTextEdited: function(password) { root.enteredPassword = password }
++        faceMode: root.faceMode && root.fingerprintConfigured
++        faceState: root.faceState
++        faceLockoutSeconds: root.faceLockoutSeconds
++        faceScanAttempts: root.faceScanAttempts
++        faceAttempts: root.faceAttempts
+         onSubmitPassword: function(password) { root.submitPassword(password) }
++        onRescanRequested: root.rescanFace()
+         onClearFailureRequested: root.failureMessage = ""
+         onWakeRequested: root.runWake()
+       }
+@@ -566,12 +710,15 @@
+       backgroundVersion: wallpaperRequest.version
+       backgroundVersionPrefix: wallpaperRequest.versionPrefix
+       wallpaperDecodeSize: Qt.size(wallpaperRequest.width, wallpaperRequest.height)
+-      fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable
+-      fingerprintUnavailable: root.fingerprintUnavailable
++      fingerprintUnavailable: root.previewFaceState !== "off" ? false : root.fingerprintUnavailable
+       authenticatingPassword: false
+       failureMessage: ""
+       failedAttempts: 0
+       inputEnabled: false
++      fingerprintConfigured: root.previewFaceState !== "off" || root.fingerprintConfigured || root.fingerprintUnavailable
++      faceMode: root.previewFaceState !== "off"
++      faceState: root.previewFaceState
++      faceLockoutSeconds: root.previewFaceState === "lockout" ? 240 : 0
+       loadBackground: root.previewVisible
+       passwordText: ""
+     }
+@@ -601,6 +748,7 @@
+       if (result === PamResult.Success) {
+         root.authenticatingPassword = false
+         root.pendingPassword = ""
++        root.unlockMethod = "password"
+         root.finishUnlock()
+       } else {
+         root.handlePasswordFailure()
+@@ -800,11 +948,52 @@
+   // Keep fprintd errors distinguishable from an explicit empty enrollment.
+   Process {
+     id: fingerprintCheckProc
+-    command: ["bash", "-c", "if [[ -f /etc/pam.d/omarchy-lock-fingerprint ]] && command -v fprintd-list >/dev/null 2>&1; then LC_ALL=C fprintd-list \"$USER\" 2>&1; else echo no; fi"]
++    command: ["bash", "-c", "if command -v face-unlock >/dev/null 2>&1; then face-unlock probe; elif [[ -f /etc/pam.d/omarchy-lock-fingerprint ]] && command -v fprintd-list >/dev/null 2>&1; then LC_ALL=C fprintd-list \"$USER\" 2>&1; else echo no; fi"]
+     stdout: StdioCollector { id: fingerprintCheckStdout; waitForEnd: true }
+     onExited: root.applyFingerprintProbe(fingerprintCheckStdout.text)
+   }
+ 
++  Process {
++    id: faceStatusProc
++    command: ["face-unlock", "status", "--json"]
++    stdout: StdioCollector { id: faceStatusStdout; waitForEnd: true }
++    onExited: function(exitCode) {
++      root.applyFaceStatus(exitCode, faceStatusStdout.text)
++      if (root.faceStatusPending) { root.faceStatusPending = false; root.refreshFaceStatus() }
++    }
++  }
++
++  Timer {
++    id: faceGraceTimer
++    repeat: false
++    onTriggered: root.endFaceGrace()
++  }
++
++  Timer {
++    id: faceRejectTimer
++    interval: 1200
++    repeat: false
++    onTriggered: root.faceRejected = false
++  }
++
++  Timer {
++    id: faceSuccessTimer
++    interval: 350
++    repeat: false
++    onTriggered: if (root.lockRequested) root.finishUnlock()
++  }
++
++  // Counts a lockout down on screen. Runs only while one is active.
++  Timer {
++    interval: 1000
++    repeat: true
++    running: root.lockRequested && root.faceLockoutSeconds > 0
++    onTriggered: {
++      root.faceLockoutSeconds = Math.max(0, root.faceLockoutSeconds - 1)
++      if (root.faceLockoutSeconds === 0) root.refreshFaceStatus()
++    }
++  }
++
+   // Retries a probe that could not reach fprintd, paced like the attempt
+   // retries so a daemon that stays unreachable is asked about ever less often.
+   Timer {
+@@ -917,7 +1106,11 @@
+     function onScreensChanged() {
+       var screens = root.realScreenCount()
+       if (screens > root.knownScreenCount) {
++        root.faceScanPaused = false
++        root.faceAttempts = 0
+         root.resumeFingerprint()
++        // Not blanked: resumeFingerprint() did nothing, so start a scan here.
++        if (root.faceMode && root.lockRequested && !root.fingerprintPaused && !fingerprintRetryTimer.running) root.startFingerprint()
+         if (root.lockRequested) root.armBlankTimer()
+       }
+       root.knownScreenCount = screens
+@@ -988,6 +1181,8 @@
+         passwordPam: root.passwordPamConfigured,
+         fingerprint: root.fingerprintConfigured,
+         fingerprintUnavailable: root.fingerprintUnavailable,
++        face: root.faceState,
++        faceAttempts: root.faceAttempts,
+         authenticating: root.authenticating,
+         lastEvent: root.lastEvent,
+         lastEventAt: root.lastEventAt
+@@ -995,11 +1190,22 @@
+     }
+ 
+     function preview(): string {
++      root.previewFaceState = root.faceMode && root.fingerprintConfigured ? "ready" : "off"
+       root.refreshBackground()
+       root.refreshFingerprintStatus()
+       root.previewVisible = true
+       return "ok"
+     }
++
++    // face-unlock: preview one face state, e.g. `omarchy-shell lock previewFace scanning`.
++    function previewFace(state: string): string {
++      var states = ["off", "ready", "waiting", "scanning", "matched", "rejected", "paused", "lockout", "lockdown"]
++      if (states.indexOf(state) < 0) return "unknown-state"
++      root.previewFaceState = state
++      root.refreshBackground()
++      root.previewVisible = true
++      return "ok"
++    }
+ 
+     function hidePreview(): string {
+       root.previewVisible = false

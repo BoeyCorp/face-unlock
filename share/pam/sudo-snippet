@@ -1,0 +1,8 @@
+# face-unlock begin (face-unlock pam sudo on). Remove with: face-unlock pam sudo off
+# Every line jumps forward on a miss, so the password lines below always run.
+# Only a real miss (auth_err, maxtries) reaches the "fail" line.
+auth  [success=ignore ignore=ignore default=3]    pam_exec.so quiet @LIBDIR@/pam-gate check
+auth  [success=1 auth_err=ignore maxtries=ignore ignore=2 default=2]  pam_howdy.so
+auth  [ignore=ignore default=1]                   pam_exec.so quiet @LIBDIR@/pam-gate fail
+auth  [success=done ignore=ignore default=ignore] pam_exec.so quiet @LIBDIR@/pam-gate pass
+# face-unlock end
