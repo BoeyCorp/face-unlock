@@ -11,8 +11,8 @@ import "components"
 BarWidget {
   id: root
   moduleName: "boeycorp.face-unlock"
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
   property bool popupOpen: false
 

@@ -206,9 +206,16 @@ while IFS= read -r key; do
 done < <(grep -ohE 'strings\.tn?\("[a-zA-Z.]+[a-zA-Z]"' plugin -r --include=*.qml | sed -E 's/strings\.tn?\("//; s/"$//' | sort -u)
 [[ -z $missing ]] && ok "i18n: every key exists" || bad "i18n: missing:$missing"
 
+# ---- plugin manifest (Omarchy Plugin Store & omarchy plugin add)
+[[ -f manifest.json ]] && ok "manifest: root manifest.json exists" || bad "manifest: missing root manifest.json"
+[[ ! -e plugin/boeycorp.face-unlock/manifest.json ]] && ok "manifest: single root manifest only" || bad "manifest: duplicate nested manifest"
+if command -v omarchy >/dev/null; then
+  expect 0 "manifest: omarchy plugin validate ." omarchy plugin validate .
+fi
+
 # ---- shellcheck
 if command -v shellcheck >/dev/null; then
-  expect 0 "shellcheck" shellcheck -x -P lib bin/face-unlock lib/pam-gate lib/common.sh share/hooks/face-unlock.hook tests/run.sh tests/render-ui.sh tests/compile-lock.sh
+  expect 0 "shellcheck" shellcheck -x -P lib bin/face-unlock lib/pam-gate lib/common.sh install.sh uninstall.sh share/hooks/face-unlock.hook tests/run.sh tests/render-ui.sh tests/compile-lock.sh
 fi
 python3 -m py_compile lib/attention.py lib/posecheck.py && ok "python: compiles" || bad "python: compiles"
 

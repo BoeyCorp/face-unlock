@@ -27,6 +27,7 @@
   "kpi.state.setup": "Set up",
   "kpi.state.enroll": "Enroll",
   "kpi.state.missing": "Missing",
+  "alert.missing": "Install the face-unlock backend to finish setup",
   "alert.setup": "Face unlock is not set up",
   "alert.enroll": "No face is enrolled",
   "alert.lockout": "Face lockout · %1 left",

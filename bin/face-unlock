@@ -7,6 +7,7 @@ set -euo pipefail
 
 LIBDIR="@LIBDIR@"
 SHAREDIR="@SHAREDIR@"
+repo=""
 # Run from a git checkout: use the files next to this script.
 if [[ $LIBDIR == @*@ ]]; then
   repo=$(dirname -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")")
@@ -927,9 +928,15 @@ cmd_setup() {
   install -d -- "$hooks"
   install -m 755 -- "$SHAREDIR/hooks/face-unlock.hook" "$hooks/face-unlock.hook"
   install -d -- "$HOME/.config/omarchy/plugins"
-  if [[ -d $PLUGINSRC/$BAR_PLUGIN_ID ]]; then
-    rm -rf -- "$HOME/.config/omarchy/plugins/$BAR_PLUGIN_ID"
-    cp -a -- "$PLUGINSRC/$BAR_PLUGIN_ID" "$HOME/.config/omarchy/plugins/"
+  local user_plugin="$HOME/.config/omarchy/plugins/$BAR_PLUGIN_ID"
+  if [[ -d $user_plugin/.git ]]; then
+    say "Keeping git-managed plugin at $user_plugin (update with: omarchy plugin update $BAR_PLUGIN_ID)."
+  elif [[ -d $PLUGINSRC/$BAR_PLUGIN_ID ]]; then
+    rm -rf -- "$user_plugin"
+    cp -a -- "$PLUGINSRC/$BAR_PLUGIN_ID" "$user_plugin"
+    if [[ ! -f $user_plugin/manifest.json && -n $repo && -f $repo/manifest.json ]]; then
+      sed 's|plugin/boeycorp\.face-unlock/||g' "$repo/manifest.json" >"$user_plugin/manifest.json"
+    fi
   fi
   local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   install -d -- "$unit_dir"
