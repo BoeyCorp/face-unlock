@@ -1,13 +1,13 @@
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "components"
 
-// Face unlock in the bar. A click opens a small card with the most used
-// parts. "All settings…" opens the full settings window (SettingsWindow.qml).
+// Face unlock in the bar. A click opens one panel with every page (Overview,
+// Unlock, Attention, Security, System), in the Agent Hub layout. Keys in the
+// panel: 1-5 pick a tab, r refreshes, j/k or the arrows scroll, Esc closes.
 BarWidget {
   id: root
   moduleName: "boeycorp.face-unlock"
@@ -15,28 +15,22 @@ BarWidget {
   implicitHeight: button.implicitHeight
 
   property bool popupOpen: false
-  property bool settingsOpen: false
-  property string settingsTab: "overview"
 
   function close() { popupOpen = false }
-
-  function openSettings(tab) {
-    if (tab) settingsTab = tab
-    popupOpen = false
-    settingsOpen = true
-    // Already open: switch the tab there too.
-    if (settingsLoader.item) settingsLoader.item.currentTab = settingsTab
+  function openTab(tab) {
+    facePanel.selectTab(tab || "overview")
+    popupOpen = true
   }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
-  FuTheme { id: t }
 
   FaceUnlockService {
     id: faceService
-    full: root.settingsOpen
+    // The panel shows camera, PAM and model data: read them while it is open.
+    full: root.popupOpen
   }
 
-  onPopupOpenChanged: if (popupOpen) faceService.refresh()
+  onPopupOpenChanged: if (popupOpen) { faceService.refresh(); if (!faceService.selftest) faceService.runSelftest() }
 
   function statusLine() {
     switch (faceService.state) {
@@ -51,12 +45,14 @@ BarWidget {
 
   ShellIpc {
     target: "boeycorp.face-unlock"
-    function open(): string { root.popupOpen = true; return "ok" }
+    function open(): string { root.openTab("overview"); return "ok" }
     function close(): string { root.close(); return "ok" }
-    function settings(): string { root.openSettings("overview"); return "ok" }
+    function toggle(): string { if (root.popupOpen) root.close(); else root.openTab("overview"); return "ok" }
+    // `face-unlock settings` and older callers: open the panel on a tab.
+    function settings(): string { root.openTab("unlock"); return "ok" }
     function settingsTab(tab: string): string {
       if (["overview", "unlock", "attention", "security", "system"].indexOf(tab) < 0) return "invalid tab"
-      root.openSettings(tab)
+      root.openTab(tab)
       return "ok"
     }
   }
@@ -69,44 +65,40 @@ BarWidget {
     active: faceService.state === "lockout" || faceService.newSnapshots > 0
     tooltipText: strings.t("tooltip").arg(root.statusLine())
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton) root.openSettings("overview")
-      else root.popupOpen = !root.popupOpen
+      if (root.popupOpen) root.close()
+      else root.openTab(mouseButton === Qt.RightButton ? "unlock" : "overview")
     }
   }
 
-  PopupCard {
-    id: popup
-    anchorItem: root
-    bar: root.bar
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
     owner: root
+    bar: root.bar
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(400))
-    contentHeight: popup.fittedContentHeight(column.implicitHeight)
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(450))
+    contentHeight: panel.fittedContentHeight(facePanel.neededHeight, Style.space(1050))
 
-    QuickCard {
-      id: column
-      width: parent.width
-      fu: faceService
-      statusText: root.statusLine()
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onMoveRequested: function(dx, dy) { if (dy !== 0) facePanel.scrollBy(dy * 56) }
       onCloseRequested: root.close()
-      onSettingsRequested: function(tab) { root.openSettings(tab) }
-    }
-  }
+      onTextKey: function(text) {
+        var n = parseInt(text)
+        if (n >= 1 && n <= 5) facePanel.selectTab(facePanel.tabIds[n - 1])
+        else if (text === "r" || text === "R") { faceService.refresh(); faceService.runSelftest() }
+        else if (text === "q" || text === "Q") root.close()
+      }
 
-  // The window gets its service at creation, so no binding ever sees null.
-  Loader {
-    id: settingsLoader
-    active: root.settingsOpen
-    sourceComponent: Component {
-      SettingsWindow {
-        service: faceService
-        currentTab: root.settingsTab
-        visible: true
-        // Close after this signal returns, not inside the window's own handler.
-        onWindowClosed: Qt.callLater(function() { root.settingsOpen = false })
+      FacePanel {
+        id: facePanel
+        anchors.fill: parent
+        fu: faceService
+        statusText: root.statusLine()
+        onCloseRequested: root.close()
       }
     }
   }
-
-
 }

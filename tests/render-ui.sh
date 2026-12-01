@@ -17,8 +17,8 @@ cp tests/qml-harness/Harness.qml "$work/plugin/Harness.qml"
 cp tests/qml-harness/Mock.qml "$work/plugin/components/Mock.qml"
 mkdir -p "$out"
 status=0
-for view in quick alert overview unlock attention security system; do
-  log=$(omarchy agent look app --size 600x1200 --after 3 --out "$out/$view.png" -- \
+for view in overview alert unlock attention security system; do
+  log=$(omarchy agent look app --size 520x1300 --after 3 --out "$out/$view.png" -- \
     env FU_VIEW="$view" qs -p "$work" 2>&1) || status=1
   if grep -v "qt.qpa.services" <<<"$log" | grep -qiE "(error|unavailable|TypeError|ReferenceError)"; then
     echo "== $view"; grep -v "qt.qpa.services" <<<"$log" | grep -iE "error|unavailable|warn" | head -20; status=1

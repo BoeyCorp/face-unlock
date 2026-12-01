@@ -2,8 +2,9 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 
-// Colors and sizes for face-unlock, in the Agent Hub style: rounded cards
-// tinted from the popup text color, so every theme (light or dark) works.
+// Colors and sizes copied from the Agent Hub plugin (boeycorp.agent-hub), so
+// both panels look the same: cards tinted from the popup text color, fixed
+// pixel sizes (title 13, section 11, rows 10, notes 9, labels 8).
 QtObject {
   readonly property color fg: Commons.Color.popups.text
   readonly property color bg: Commons.Color.popups.background
@@ -15,15 +16,21 @@ QtObject {
     ? Qt.rgba(fg.r * 0.58 + bg.r * 0.42, fg.g * 0.58 + bg.g * 0.42, fg.b * 0.58 + bg.b * 0.42, 1)
     : Qt.darker(fg, 1.45)
   readonly property color card: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.04 : 0.055)
-  readonly property color card2: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.07 : 0.09)
-  readonly property color control: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.12 : 0.16)
-  readonly property color controlHot: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.18 : 0.24)
-  readonly property color accentText: "#ffffff"
+  readonly property color cardHover: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.08 : 0.085)
+  readonly property color outline: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.14 : 0.18)
+  readonly property color track: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.12 : 0.24)
+  readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, light ? 0.12 : 0.05)
+  readonly property color selectedText: "#FFFFFF"
   readonly property string font: Style.font.family
-  readonly property int body: Style.font.body
-  readonly property int caption: Style.font.caption
-  readonly property int subtitle: Style.font.subtitle
-  readonly property int heading: Style.font.heading
-  readonly property int radius: 12
-  readonly property int smallRadius: 7
+
+  // Agent Hub pixel sizes.
+  readonly property int sizeTitle: 13
+  readonly property int sizeStat: 13
+  readonly property int sizeSection: 11
+  readonly property int sizeIcon: 11
+  readonly property int sizeRow: 10
+  readonly property int sizeNote: 9
+  readonly property int sizeLabel: 8
+
+  function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }

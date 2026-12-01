@@ -923,9 +923,7 @@ cmd_setup() {
   say "  4. omarchy bar put $BAR_PLUGIN_ID --section right"
   say "  5. omarchy restart shell"
   say "  6. face-unlock selftest"
-  say ""
-  say "To float the settings window, add to ~/.config/hypr/hyprland.lua:"
-  say '  o.window({ class = "^org.quickshell$", title = "^Face Unlock Settings$" }, { float = true, size = { 560, 900 }, center = true })'
+
 }
 
 cmd_help() {
@@ -936,7 +934,7 @@ Usage: face-unlock <command> [args]
 
   setup                     Install the user parts (config, lock screen, hook, bar widget)
   status [--json [--full]]  Show the current state
-  settings                  Open the settings window
+  settings                  Open the bar panel on the Unlock tab
   selftest [--json]         Check every part and print PASS/WARN/FAIL
   enroll [--no-guide]       Enroll 5 head poses with a pose guide
   lock [--panic]            Lock. --panic: password only until the next unlock

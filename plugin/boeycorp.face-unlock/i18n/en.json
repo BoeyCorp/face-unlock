@@ -49,10 +49,7 @@
   "toggle.snapshots.desc": "RGB camera. Folder mode 700.",
   "toggle.sudo": "Allow face for sudo",
   "toggle.sudo.desc": "Lid check, lockdown and lockout still apply.",
-  "action.allSettings": "All settings…",
-  "action.lockdown": "Lockdown",
   "action.lockdownNow": "Lockdown now",
-  "action.preview": "Preview",
   "action.previewLock": "Preview lock screen",
   "action.clear": "Clear",
   "action.clearLockout": "Clear lockout",
@@ -76,8 +73,6 @@
   "action.verify": "Verify",
   "action.openEditor": "Open in editor",
   "action.reset": "Reset to defaults",
-  "window.title": "Face Unlock Settings",
-  "window.subtitle": "Changes apply as you make them",
   "tab.overview": "Overview",
   "tab.unlock": "Unlock",
   "tab.attention": "Attention",
@@ -175,5 +170,8 @@
     "one": "%1 day",
     "other": "%1 days"
   },
-  "action.runSetup": "Run setup"
+  "action.runSetup": "Run setup",
+  "card.alerts": "Needs attention",
+  "card.quickSettings": "Quick settings",
+  "emitter.builtin": "built into the camera (service off)"
 }

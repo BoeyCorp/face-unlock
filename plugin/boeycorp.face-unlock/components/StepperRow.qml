@@ -1,19 +1,20 @@
 import QtQuick
+import QtQuick.Layouts
+import qs.Ui
 
-// "−  value  +" over a fixed list of allowed values.
-Item {
-  id: row
+// Agent Hub StepperRow: 10 px label, "−" and "+" buttons, value 10 bold, 38 wide.
+// It steps through a fixed list of allowed values.
+RowLayout {
+  id: stepper
   property string label: ""
-  property string description: ""
   property var values: []
   property int value: 0
   property var format: function(v) { return String(v) }
   property bool busy: false
   signal changed(int value)
-
   FuTheme { id: t }
-  width: parent ? parent.width : 300
-  implicitHeight: Math.max(text.implicitHeight, 24) + 2
+  Layout.fillWidth: true
+  spacing: 6
   opacity: enabled ? 1 : 0.45
 
   function indexOfValue() {
@@ -23,55 +24,16 @@ Item {
   }
   function step(delta) {
     var i = Math.max(0, Math.min(values.length - 1, indexOfValue() + delta))
-    if (values[i] !== value) row.changed(values[i])
+    if (values[i] !== value) stepper.changed(values[i])
   }
 
-  Column {
-    id: text
-    anchors.left: parent.left
-    anchors.right: stepper.left
-    anchors.rightMargin: 12
-    anchors.verticalCenter: parent.verticalCenter
-    spacing: 2
-    PlainText { width: parent.width; text: row.label; wrapMode: Text.Wrap }
-    PlainText {
-      width: parent.width
-      visible: row.description.length > 0
-      text: row.description
-      color: t.dim
-      font.pixelSize: t.caption
-      wrapMode: Text.Wrap
-    }
+  PlainText { text: stepper.label; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+  Button { text: "−"; fontFamily: t.font; fontSize: t.sizeRow; enabled: stepper.enabled && !stepper.busy; onClicked: stepper.step(-1) }
+  PlainText {
+    text: stepper.format(stepper.value)
+    bold: true
+    horizontalAlignment: Text.AlignHCenter
+    Layout.preferredWidth: 46
   }
-
-  Row {
-    id: stepper
-    anchors.right: parent.right
-    anchors.verticalCenter: parent.verticalCenter
-    spacing: 6
-    Repeater {
-      model: [-1, 0, 1]
-      delegate: Item {
-        required property int modelData
-        width: modelData === 0 ? 72 : 24
-        height: 24
-        PlainText {
-          anchors.centerIn: parent
-          text: modelData === 0 ? row.format(row.value) : (modelData < 0 ? "−" : "+")
-          bold: modelData === 0
-          color: modelData === 0 ? t.fg : (hit.containsMouse ? t.accent : t.dim)
-          font.pixelSize: modelData === 0 ? t.body : t.subtitle
-        }
-        MouseArea {
-          id: hit
-          anchors.fill: parent
-          visible: modelData !== 0
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          enabled: row.enabled && !row.busy
-          onClicked: row.step(modelData)
-        }
-      }
-    }
-  }
+  Button { text: "+"; fontFamily: t.font; fontSize: t.sizeRow; enabled: stepper.enabled && !stepper.busy; onClicked: stepper.step(1) }
 }

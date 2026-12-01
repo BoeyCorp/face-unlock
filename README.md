@@ -70,11 +70,7 @@ Read [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) before you use it.
    ```bash
    face-unlock selftest
    ```
-8. Float the settings window. Add this line to `~/.config/hypr/hyprland.lua`:
-   ```lua
-   o.window({ class = "^org.quickshell$", title = "^Face Unlock Settings$" }, { float = true, size = { 560, 900 }, center = true })
-   ```
-9. Bind the keys in `~/.config/hypr/bindings.lua`:
+8. Bind the keys in `~/.config/hypr/bindings.lua`:
    ```lua
    hl.unbind("SUPER + CTRL + L")
    o.bind("SUPER + CTRL + L", "Lock system", "face-unlock lock")
@@ -83,14 +79,20 @@ Read [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) before you use it.
 
 ## Settings
 
-| Where | What |
-|---|---|
-| Bar icon, left click | A small card: status, alerts with one action each, Face unlock and Attention mode switches, Lockdown, Preview, **All settings…** |
-| Bar icon, right click | The settings window |
-| `face-unlock settings` | The settings window |
-| Settings window | 5 tabs: Overview, Unlock, Attention, Security, System. Every setting and command of the app. |
+Everything is in one panel on the bar icon, in the same layout as the Agent Hub plugin.
 
-Actions that need root (marked **sudo**) open a floating terminal for the password.
+| Tab | What |
+|---|---|
+| Overview | Status, alerts with one action each, Face unlock and Attention mode switches, health (self-test), quick actions |
+| Unlock | Privacy mode, grace period, scans per wake, strictness, enrolled faces, sounds, lock screen preview |
+| Attention | Attention mode (off by default), away time, check interval, battery |
+| Security | Lockout, lockdown, photos of failed attempts (off by default), face for sudo |
+| System | Cameras, PAM, lock screen patch, model pins, config file |
+
+- Left click opens the Overview tab. Right click opens the Unlock tab.
+- In the panel: press 1–5 to pick a tab, r to refresh, the arrow keys or j/k to scroll, and Esc to close.
+- `face-unlock settings` opens the panel from a terminal.
+- Actions that need root (marked **sudo**) open a floating terminal for the password.
 
 ## Commands
 

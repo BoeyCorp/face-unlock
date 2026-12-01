@@ -28,6 +28,7 @@ install:
 	install -m 644 share/config.default README.md $(DESTDIR)$(SHAREDIR)/
 	install -m 644 lockscreen/face-unlock.patch $(DESTDIR)$(SHAREDIR)/lockscreen/
 	install -m 644 lockscreen/i18n/* $(DESTDIR)$(SHAREDIR)/lockscreen/i18n/
+	rm -rf $(DESTDIR)$(SHAREDIR)/plugin/boeycorp.face-unlock
 	cp -r plugin/boeycorp.face-unlock $(DESTDIR)$(SHAREDIR)/plugin/
 	chmod -R u=rwX,go=rX $(DESTDIR)$(SHAREDIR)/plugin
 
