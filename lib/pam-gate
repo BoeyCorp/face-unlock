@@ -1,9 +1,15 @@
 #!/usr/bin/bash -p
 # face-unlock PAM gate. pam_exec runs this before and after pam_howdy.
 #
-#   pam-gate check   exit 0 when a face scan is allowed now, else exit 1
-#   pam-gate fail    record a failed scan, start a lockout at the limit, exit 1
-#   pam-gate pass    clear the failure count, exit 0
+#   pam-gate check     exit 0 when a face scan is allowed now, else exit 1
+#   pam-gate fail      record a failed scan, start a lockout at the limit, exit 1
+#   pam-gate pass      clear the failure count, exit 0
+#
+# sudo only (share/pam/sudo-snippet):
+#
+#   pam-gate prompt    show the sudo banner in the shell, exit 0 when it shows
+#   pam-gate confirm   after a face match: exit 0 only when the user presses Allow
+#   pam-gate abort     Howdy did not run (no camera, an error): close the banner
 #
 # Every unlock decision is made here or in pam_howdy. The lock screen plugin
 # only shows the state. If the shell restarts, the rules stay in force.
@@ -27,13 +33,79 @@ user=${PAM_USER:-}
 uid=$(id -u -- "$user" 2>/dev/null) || exit 1
 gid=$(id -g -- "$user" 2>/dev/null) || exit 1
 
+# proc_comm <pid>: the short name of a process.
+proc_comm() {
+  [[ $1 =~ ^[0-9]+$ ]] || return 1
+  head -c 64 -- "/proc/$1/comm" 2>/dev/null | tr -d '\n'
+}
+
+# proc_ppid <pid>: the parent of a process. The name in /proc/<pid>/stat can
+# hold spaces and ")", so read the fields after the last ") ".
+proc_ppid() {
+  local stat rest _state ppid
+  stat=$(head -c 1024 -- "/proc/$1/stat" 2>/dev/null) || return 1
+  rest=${stat##*) }
+  read -r _state ppid _ <<<"$rest"
+  [[ $ppid =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$ppid"
+}
+
+# sudo_facts: as root, before the drop. Sets sudo_pid, sudo_cmd and sudo_tree
+# (the sudo process and its parents, to find the window that asks). Refuses a
+# remote login: the person in front of the screen is not the one who asks.
+sudo_facts() {
+  [[ ${PAM_SERVICE:-} == sudo ]] || return 1
+  # The sudoers flag pam_rhost sets PAM_RHOST to the local host name.
+  local rhost=${PAM_RHOST:-} host
+  host=$(head -c 255 /proc/sys/kernel/hostname 2>/dev/null)
+  [[ -z $rhost || $rhost == "$host" || $rhost == localhost ]] || return 1
+  sudo_pid=$PPID
+  [[ $(proc_comm "$sudo_pid") == sudo ]] || return 1
+  local pid=$sudo_pid comm n=0
+  local -a tree=()
+  while (( pid > 1 && n < 64 )); do
+    comm=$(proc_comm "$pid") || return 1
+    case $comm in sshd|sshd-session|sshd-auth|mosh-server|dropbear) return 1 ;; esac
+    tree+=("$pid")
+    pid=$(proc_ppid "$pid") || return 1
+    n=$((n + 1))
+  done
+  sudo_tree=${tree[*]}
+  # The command line as plain printable text, without the leading "sudo".
+  sudo_cmd=$(head -c 512 -- "/proc/$sudo_pid/cmdline" 2>/dev/null | tr '\0' ' ' | LC_ALL=C tr -c '[:print:]' '?')
+  sudo_cmd=${sudo_cmd% }
+  sudo_cmd=${sudo_cmd#sudo }
+  [[ -n $sudo_cmd ]]
+}
+
 # Under sudo this runs as root. Drop to the user before any file in the
 # user's home or runtime directory is read or written, so a symlink there
 # can never make root write somewhere else.
 if (( EUID == 0 )); then
   (( uid != 0 )) || exit 1
-  exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all -- \
-    /usr/bin/env -i PATH="$PATH" PAM_USER="$user" PAM_SERVICE="${PAM_SERVICE:-}" /usr/bin/bash -p -- "$SELF" "$mode"
+  drop=(setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all --
+    /usr/bin/env -i PATH="$PATH" PAM_USER="$user" PAM_SERVICE="${PAM_SERVICE:-}")
+  case $mode in
+    prompt)
+      sudo_facts || exit 1
+      exec "${drop[@]}" FU_SUDO_PID="$sudo_pid" FU_SUDO_CMD="$sudo_cmd" FU_SUDO_TREE="$sudo_tree" \
+        /usr/bin/bash -p -- "$SELF" prompt
+      ;;
+    confirm)
+      [[ ${PAM_SERVICE:-} == sudo && $(proc_comm "$PPID") == sudo ]] || exit 1
+      sudo_pid=$PPID
+      "${drop[@]}" /usr/bin/bash -p -- "$SELF" confirm
+      rc=$?
+      (( rc == 0 )) && exit 0
+      # Deny (3) or no answer in time (4): end the sudo request, as Ctrl+C
+      # does. Without this, sudo would ask for the password next.
+      if (( rc == 3 || rc == 4 )) && [[ $(proc_comm "$sudo_pid") == sudo ]]; then
+        kill -INT "$sudo_pid" 2>/dev/null
+      fi
+      exit 1
+      ;;
+  esac
+  exec "${drop[@]}" /usr/bin/bash -p -- "$SELF" "$mode"
 fi
 home=$(fu_user_home "$user")
 [[ -n $home ]] || exit 1
@@ -41,6 +113,7 @@ home=$(fu_user_home "$user")
 fu_load_config "$home/.config/face-unlock/config"
 rundir=$(fu_runtime_dir "$uid")
 state="$rundir/state"
+sudodir="$rundir/sudo"
 now=$(date +%s)
 
 ensure_rundir() {
@@ -49,6 +122,45 @@ ensure_rundir() {
     mkdir -m 700 -- "$rundir" 2>/dev/null || return 1
   fi
   fu_safe_dir "$rundir" "$uid"
+}
+
+ensure_sudodir() {
+  ensure_rundir || return 1
+  if [[ ! -e $sudodir && ! -L $sudodir ]]; then
+    mkdir -m 700 -- "$sudodir" 2>/dev/null || return 1
+  fi
+  fu_safe_dir "$sudodir" "$uid"
+}
+
+# shell_call <function> [args...]: call the sudo banner in the Omarchy shell
+# (plugin boeycorp.face-unlock, service SudoPrompt.qml). Prints its answer.
+shell_call() {
+  local omarchy=/usr/share/omarchy line
+  # /etc/omarchy.conf names the install as OMARCHY_PATH="...". Read, never source.
+  if [[ -r /etc/omarchy.conf ]]; then
+    line=$(grep -m1 -E '^(export )?OMARCHY_PATH="?/[A-Za-z0-9._/-]+"?$' /etc/omarchy.conf 2>/dev/null) \
+      && { line=${line#*=}; omarchy=${line//\"/}; }
+  fi
+  [[ -x $omarchy/bin/omarchy-shell ]] || return 1
+  HOME=$home XDG_RUNTIME_DIR=/run/user/$uid OMARCHY_PATH=$omarchy OMARCHY_SHELL_IPC_TIMEOUT=2s \
+    timeout 4s "$omarchy/bin/omarchy-shell" boeycorp.face-unlock.sudo "$@" </dev/null 2>/dev/null
+}
+
+# sudo_update <phase>: tell the banner of the current request what happened.
+sudo_update() {
+  local id
+  [[ ${PAM_SERVICE:-} == sudo ]] || return 0
+  id=$(fu_read_kv "$sudodir/current" id)
+  (( id > 0 )) || return 0
+  shell_call update "$id" "$1" >/dev/null
+  rm -f -- "$sudodir/current" "$sudodir/answer"
+}
+
+# sudo_notice <reason>: under sudo, say in the shell why the face is not used.
+# In the background: it must never slow the password prompt.
+sudo_notice() {
+  [[ ${PAM_SERVICE:-} == sudo ]] || return 0
+  ( shell_call notice "$1" >/dev/null & ) </dev/null >/dev/null 2>&1
 }
 
 case $mode in
@@ -64,11 +176,59 @@ case $mode in
     # Somebody at the lock screen cannot change them.
     if [[ -e $rundir || -L $rundir ]]; then
       fu_safe_dir "$rundir" "$uid" || exit 1
-      [[ -e $rundir/lockdown ]] && exit 1
+      [[ -e $rundir/lockdown ]] && { sudo_notice lockdown; exit 1; }
       until=$(fu_read_kv "$state" lockout_until)
-      (( now < until )) && exit 1
+      (( now < until )) && { sudo_notice lockout; exit 1; }
     fi
     exit 0
+    ;;
+  prompt)
+    # The banner must show before the camera starts. If the shell does not
+    # answer, the face is not used and sudo asks for the password.
+    [[ ${PAM_SERVICE:-} == sudo && ${FU_SUDO_PID:-} =~ ^[0-9]+$ ]] || exit 1
+    command -v jq >/dev/null || exit 1
+    ensure_sudodir || exit 1
+    rm -f -- "$sudodir/current" "$sudodir/answer"
+    id=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
+    [[ $id =~ ^[0-9]+$ ]] && (( id > 0 )) || exit 1
+    payload=$(jq -cn --arg id "$id" --arg cmd "${FU_SUDO_CMD:-}" --arg tree "${FU_SUDO_TREE:-}" \
+      --argjson pid "$FU_SUDO_PID" --argjson timeout "${FU_CONFIG[sudo_confirm_seconds]}" \
+      '{id: $id, command: $cmd, pid: $pid, timeout: $timeout,
+        tree: ($tree | split(" ") | map(tonumber? // empty))}') || exit 1
+    reply=$(shell_call request "$payload") || exit 1
+    [[ $reply == ok ]] || exit 1
+    fu_write_state "$sudodir/current" "$uid" "id=$id
+pid=$FU_SUDO_PID" || exit 1
+    exit 0
+    ;;
+  confirm)
+    # Exit 0: Allow. 3: Deny. 4: no answer in time. 1: no banner.
+    [[ ${PAM_SERVICE:-} == sudo ]] || exit 1
+    fu_safe_dir "$sudodir" "$uid" || exit 1
+    id=$(fu_read_kv "$sudodir/current" id)
+    (( id > 0 )) || exit 1
+    # Deny pressed while the camera still ran.
+    if [[ -f $sudodir/answer && ! -L $sudodir/answer ]] && (( $(fu_read_kv "$sudodir/answer" id) == id )) \
+      && (( $(fu_read_kv "$sudodir/answer" answer) == 2 )); then
+      rm -f -- "$sudodir/current" "$sudodir/answer"
+      exit 3
+    fi
+    [[ $(shell_call update "$id" matched) == ok ]] || { rm -f -- "$sudodir/current"; exit 1; }
+    deadline=$(( now + FU_CONFIG[sudo_confirm_seconds] + 1 ))
+    answer=0
+    while (( $(date +%s) < deadline )); do
+      if [[ -f $sudodir/answer && ! -L $sudodir/answer ]] && (( $(fu_read_kv "$sudodir/answer" id) == id )); then
+        answer=$(fu_read_kv "$sudodir/answer" answer)
+        (( answer == 1 || answer == 2 )) && break
+      fi
+      sleep 0.1
+    done
+    rm -f -- "$sudodir/current" "$sudodir/answer"
+    case $answer in
+      1) exit 0 ;;
+      2) exit 3 ;;
+      *) shell_call update "$id" timeout >/dev/null; exit 4 ;;
+    esac
     ;;
   fail)
     ensure_rundir || exit 1
@@ -80,6 +240,11 @@ case $mode in
     fi
     fu_write_state "$state" "$uid" "failures=$failures
 lockout_until=$until"
+    sudo_update rejected
+    exit 1
+    ;;
+  abort)
+    sudo_update closed
     exit 1
     ;;
   pass)

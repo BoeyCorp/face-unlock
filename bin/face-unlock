@@ -92,6 +92,15 @@ sudo_face_on() {
   grep -qs '^# face-unlock begin' "$PAM_DIR/sudo"
 }
 
+# sudo_face_current: the block in /etc/pam.d/sudo is the one this version
+# installs. Older blocks have no Allow step in the shell banner.
+sudo_face_current() {
+  local block snippet
+  block=$(awk '/^# face-unlock begin/ { f = 1 } f { print } /^# face-unlock end/ { exit }' "$PAM_DIR/sudo" 2>/dev/null)
+  snippet=$(sed "s|@LIBDIR@|$LIBDIR|g" "$SHAREDIR/pam/sudo-snippet" 2>/dev/null)
+  [[ -n $block && $block == "$snippet" ]]
+}
+
 pam_installed() {
   [[ -f $PAM_DIR/face-unlock ]] && grep -qs 'include[[:space:]]\+face-unlock' "$PAM_DIR/omarchy-lock-fingerprint"
 }
@@ -578,14 +587,22 @@ cmd_pam() {
       case ${2:-} in
         on)
           cat <<'EOF'
-Warning: with this on, anybody who can point the open laptop at your face
-can run root commands in a terminal you left open. The lid check, lockdown
-and lockout rules still apply.
+With this on, sudo scans your face, then a banner at the top of the screen
+asks you to press Allow. Without the banner (no shell, SSH), sudo asks for
+the password.
+
+Warning: anybody who can point the open laptop at your face and press Enter
+can run root commands in a terminal you left open. Software that runs as you
+can also press Allow. The lid check, lockdown and lockout rules still apply.
 EOF
           read -r -p "Type 'yes' to allow face for sudo: " answer
           [[ $answer == yes ]] || die "cancelled"
           pam_installed || die "run 'face-unlock pam enable' first"
-          sudo_face_on && { say "Already on."; return; }
+          if sudo_face_on; then
+            sudo_face_current && { say "Already on."; return; }
+            say "Replacing the old face-unlock block in $PAM_DIR/sudo."
+            ( cmd_pam sudo off >/dev/null ) || die "could not remove the old sudo block; PAM left unchanged"
+          fi
           local snippet merged
           snippet=$(sed "s|@LIBDIR@|$LIBDIR|g" "$SHAREDIR/pam/sudo-snippet")
           # Put the snippet before the first auth line, so a miss falls
@@ -598,7 +615,7 @@ EOF
           sudo cp -a "$PAM_DIR/sudo" "$PAM_DIR/sudo.face-unlock-backup"
           install_root_file "$tmp" "$PAM_DIR/sudo" || { rm -f -- "$tmp"; die "could not write $PAM_DIR/sudo"; }
           rm -f -- "$tmp"
-          say "sudo accepts your face. Turn off with: face-unlock pam sudo off"
+          say "sudo accepts your face, then Allow in the shell banner. Turn off with: face-unlock pam sudo off"
           ;;
         off)
           sudo_face_on || return 0
@@ -607,7 +624,7 @@ EOF
           local begin end tmp
           begin=$(grep -n '^# face-unlock begin' "$PAM_DIR/sudo" | head -n1 | cut -d: -f1 || true)
           end=$(grep -n '^# face-unlock end' "$PAM_DIR/sudo" | head -n1 | cut -d: -f1 || true)
-          [[ -n $begin && -n $end ]] && (( end > begin && end - begin <= 10 )) \
+          [[ -n $begin && -n $end ]] && (( end > begin && end - begin <= 14 )) \
             || die "face-unlock block in $PAM_DIR/sudo is damaged; edit it by hand (backup: sudo.face-unlock-backup)"
           tmp=$(mktemp)
           sed "${begin},${end}d" "$PAM_DIR/sudo" >"$tmp"
@@ -753,8 +770,13 @@ cmd_selftest() {
   grep -qs '^[^#]*pam_howdy' "$PAM_DIR/omarchy-lock-password" \
     && check FAIL "password stack" "pam_howdy in omarchy-lock-password: remove it" \
     || check PASS "password stack" "password only"
-  sudo_face_on \
-    && check WARN "sudo" "face allowed for sudo" || check PASS "sudo" "password only"
+  if ! sudo_face_on; then
+    check PASS "sudo" "password only"
+  elif sudo_face_current; then
+    check WARN "sudo" "face allowed for sudo, after Allow in the shell banner"
+  else
+    check WARN "sudo" "old sudo block without Allow: run face-unlock pam sudo on"
+  fi
 
   if lockscreen_applied; then
     [[ $(<"$LOCK_PLUGIN_DIR/.face-unlock-upstream") == "$(upstream_hash 2>/dev/null || true)" ]] \

@@ -14,5 +14,6 @@ attention = false               # opt-in: lock when you leave the computer
 attention_away_seconds = 60     # 15-1800: time without a face before the lock
 attention_interval_seconds = 5  # 2-60: time between camera checks
 attention_on_battery = false    # run attention mode on battery power
+sudo_confirm_seconds = 30       # 10-120: time to press Allow after a face match for sudo
 ir_device = /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0
 rgb_device = /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0

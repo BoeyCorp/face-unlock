@@ -6,12 +6,15 @@ import "plugin"
 ShellRoot {
   FloatingWindow {
     title: "face-unlock-harness"
-    implicitWidth: 520
-    implicitHeight: 1300
+    implicitWidth: Quickshell.env("FU_VIEW") === "sudo-stage" ? 1280 : (Quickshell.env("FU_VIEW") === "sudo" ? 800 : 520)
+    implicitHeight: Quickshell.env("FU_VIEW") === "sudo-stage" ? 800 : (Quickshell.env("FU_VIEW") === "sudo" ? 1000 : 1300)
     color: "#0e0e14"
-    Harness {
+    Loader {
       anchors.fill: parent
-      view: Quickshell.env("FU_VIEW") || "overview"
+      sourceComponent: Quickshell.env("FU_VIEW") === "sudo" ? sudoView : (Quickshell.env("FU_VIEW") === "sudo-stage" ? stageView : panelView)
     }
+    Component { id: panelView; Harness { view: Quickshell.env("FU_VIEW") || "overview" } }
+    Component { id: sudoView; SudoHarness { } }
+    Component { id: stageView; SudoStageHarness { } }
   }
 }

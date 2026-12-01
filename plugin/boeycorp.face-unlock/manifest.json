@@ -4,9 +4,16 @@
   "name": "Face Unlock",
   "version": "2.0.0",
   "author": "BoeyCorp",
-  "description": "Face unlock status and settings: privacy mode, attention mode, failed-attempt photos and sounds.",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "description": "Face unlock status and settings, and the Allow banner for face sudo.",
+  "kinds": [
+    "bar-widget",
+    "service"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "service": "SudoPrompt.qml"
+  },
   "barWidget": {
     "displayName": "Face Unlock",
     "description": "Face unlock status and settings",

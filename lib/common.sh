@@ -23,6 +23,7 @@ declare -gA FU_DEFAULTS=(
   [attention_away_seconds]=60
   [attention_interval_seconds]=5
   [attention_on_battery]=false
+  [sudo_confirm_seconds]=30
   [ir_device]=/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0
   [rgb_device]=/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0
 )
@@ -42,6 +43,7 @@ declare -gA FU_TYPES=(
   [attention_away_seconds]=int:15:1800
   [attention_interval_seconds]=int:2:60
   [attention_on_battery]=bool
+  [sudo_confirm_seconds]=int:10:120
   [ir_device]=path
   [rgb_device]=path
 )

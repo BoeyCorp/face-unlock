@@ -10,6 +10,7 @@
 | PAM include | `share/pam/face-unlock` | PAM |
 | Lock screen patch | `lockscreen/face-unlock.patch` | Quickshell |
 | Bar widget | `plugin/boeycorp.face-unlock` | Quickshell |
+| Sudo banner | `plugin/boeycorp.face-unlock/SudoPrompt.qml` (service) | Quickshell |
 | Attention daemon | `lib/attention.py` | user (systemd user service) |
 | Pose guide | `lib/posecheck.py` | user |
 | Update hook | `share/hooks/face-unlock.hook` | user |
@@ -24,6 +25,32 @@ omarchy-lock-fingerprint
        3. pam-gate fail    count the failure, start a lockout at the limit, die
        4. pam-gate pass    clear the count, success
 ```
+
+## sudo flow (opt-in)
+
+```
+/etc/pam.d/sudo
+  1. pam-gate check     refuse: privacy mode, lid closed, lockdown, lockout (banner notice)
+  2. pam-gate prompt    as root: read the sudo process tree, refuse SSH
+                        as user: show the banner over IPC; no banner -> password
+  3. pam_howdy          match -> 6, miss -> 4, error -> 5
+  4. pam-gate fail      count the failure, banner "not recognized" -> password
+  5. pam-gate abort     close the banner -> password
+  6. pam-gate confirm   banner "matched", wait for Allow
+                        Deny or timeout: SIGINT to sudo (as Ctrl+C)
+  7. pam-gate pass      clear the count, success
+```
+
+The banner and pam-gate talk through two channels:
+
+| Direction | Channel |
+|---|---|
+| pam-gate to banner | `omarchy-shell boeycorp.face-unlock.sudo request|update|notice` |
+| banner to pam-gate | `$XDG_RUNTIME_DIR/face-unlock/sudo/answer` (`id=N`, `answer=1` Allow or `2` Deny) |
+
+The banner finds the window that ran sudo by the process ids of the sudo
+process and its parents. A terminal that runs all its windows in one process
+(Ghostty, kitty with single-instance) gives the window you used last.
 
 ## Lock screen states
 
