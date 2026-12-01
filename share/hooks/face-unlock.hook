@@ -1,0 +1,7 @@
+#!/bin/bash
+# face-unlock post-update hook. Omarchy runs this after `omarchy update`.
+# Build the lock screen plugin again from the new upstream lock plugin.
+# If the patch does not apply, the upstream lock screen stays in use and
+# the password still works. A notification tells you what to do.
+command -v face-unlock >/dev/null || exit 0
+face-unlock lockscreen apply --quiet || true

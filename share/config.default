@@ -1,0 +1,18 @@
+# face-unlock settings. Edit with `face-unlock config set <key> <value>`.
+# A line with a bad value is ignored and the default applies.
+
+enabled = true                  # false pauses face unlock (privacy mode)
+grace_seconds = 4               # 0-10: wait after a manual lock before the first scan
+scan_attempts = 2               # 1-10: scans per wake, then press Enter to scan again
+lockout_failures = 5            # 1-20: failed scans before a lockout
+lockout_seconds = 300           # 30-3600: lockout length; the password still works
+sounds = true                   # match and reject sounds (muted in do-not-disturb)
+snapshots = false               # opt-in: photo after repeated wrong passwords
+snapshot_after = 3              # 1-20: wrong passwords before a photo
+snapshot_retention_days = 30    # 1-365: delete older photos
+attention = false               # opt-in: lock when you leave the computer
+attention_away_seconds = 60     # 15-1800: time without a face before the lock
+attention_interval_seconds = 5  # 2-60: time between camera checks
+attention_on_battery = false    # run attention mode on battery power
+ir_device = /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0
+rgb_device = /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0

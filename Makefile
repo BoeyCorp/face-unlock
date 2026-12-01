@@ -1,0 +1,37 @@
+# face-unlock. `sudo make install` puts the system files under PREFIX.
+# Then each user runs `face-unlock setup`.
+PREFIX ?= /usr/local
+DESTDIR ?=
+BINDIR  = $(PREFIX)/bin
+LIBDIR  = $(PREFIX)/lib/face-unlock
+SHAREDIR = $(PREFIX)/share/face-unlock
+
+.PHONY: all install uninstall test
+
+all:
+	@echo "Run: sudo make install   (PREFIX=$(PREFIX))"
+
+install:
+	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SHAREDIR)
+	sed -e 's|@LIBDIR@|$(LIBDIR)|g' -e 's|@SHAREDIR@|$(SHAREDIR)|g' bin/face-unlock > $(DESTDIR)$(BINDIR)/face-unlock
+	chmod 755 $(DESTDIR)$(BINDIR)/face-unlock
+	install -m 755 lib/pam-gate $(DESTDIR)$(LIBDIR)/pam-gate
+	install -m 644 lib/common.sh lib/attention.py lib/posecheck.py $(DESTDIR)$(LIBDIR)/
+	install -d $(DESTDIR)$(SHAREDIR)/pam $(DESTDIR)$(SHAREDIR)/systemd $(DESTDIR)$(SHAREDIR)/hooks \
+	  $(DESTDIR)$(SHAREDIR)/sounds $(DESTDIR)$(SHAREDIR)/lockscreen/i18n $(DESTDIR)$(SHAREDIR)/plugin
+	install -m 644 share/pam/* $(DESTDIR)$(SHAREDIR)/pam/
+	install -m 644 share/systemd/* $(DESTDIR)$(SHAREDIR)/systemd/
+	install -m 755 share/hooks/* $(DESTDIR)$(SHAREDIR)/hooks/
+	install -m 644 share/sounds/* $(DESTDIR)$(SHAREDIR)/sounds/
+	install -m 644 share/config.default README.md $(DESTDIR)$(SHAREDIR)/
+	install -m 644 lockscreen/face-unlock.patch $(DESTDIR)$(SHAREDIR)/lockscreen/
+	install -m 644 lockscreen/i18n/* $(DESTDIR)$(SHAREDIR)/lockscreen/i18n/
+	cp -r plugin/boeycorp.face-unlock $(DESTDIR)$(SHAREDIR)/plugin/
+	chmod -R u=rwX,go=rX $(DESTDIR)$(SHAREDIR)/plugin
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/face-unlock
+	rm -rf $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SHAREDIR)
+
+test:
+	tests/run.sh

@@ -1,0 +1,18 @@
+#%PAM-1.0
+# face-unlock: the shared face check for the lock screen. The lock screen
+# stack includes this file, so the Howdy lines live in one place and package
+# updates never overwrite them.
+#
+# 1. The gate refuses a scan when face unlock is off, the lid is closed,
+#    lockdown is active, or a lockout is running.
+# 2. pam_howdy compares the face. A match skips step 3. A miss (auth_err,
+#    maxtries) records the failure, so the lock screen sees "failed". If
+#    Howdy ignores the request (disabled, SSH), skip steps 3 and 4: nothing
+#    is counted. Any other error ends the stack and is not counted.
+# 3. On a miss, the gate counts the failure and ends the stack.
+# 4. On a match, the gate clears the count and gives the success result.
+# ignore=ignore: pam_exec returns PAM_IGNORE in the setcred phase.
+auth  [success=ignore ignore=ignore default=die]  pam_exec.so quiet @LIBDIR@/pam-gate check
+auth  [success=1 auth_err=bad maxtries=bad ignore=2 default=die]  pam_howdy.so
+auth  [ignore=ignore default=die]                 pam_exec.so quiet @LIBDIR@/pam-gate fail
+auth  [success=ok ignore=ignore default=bad]      pam_exec.so quiet @LIBDIR@/pam-gate pass

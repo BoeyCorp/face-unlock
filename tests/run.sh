@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# face-unlock tests. Run: tests/run.sh
+# Uses the real runtime directory of the current user, and restores it after.
+# shellcheck disable=SC2015,SC2016  # ok/bad always return 0; literal $() is test data
+set -uo pipefail
+cd "$(dirname -- "$0")/.." || exit 1
+pass=0 fail=0
+ok()   { pass=$((pass + 1)); printf 'ok    %s\n' "$1"; }
+bad()  { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
+expect() { # expect <exit-code> <name> <command...>
+  local want=$1 name=$2; shift 2
+  "$@" >/dev/null 2>&1; local got=$?
+  [[ $got == "$want" ]] && ok "$name" || bad "$name (exit $got, want $want)"
+}
+
+# ---- config parser
+source lib/common.sh
+tmp=$(mktemp -d)
+cat >"$tmp/config" <<'CFG'
+grace_seconds = 7
+scan_attempts = 99          # out of range: ignored
+lockout_failures = abc      # wrong type: ignored
+enabled = false
+ir_device = /dev/../etc/shadow
+rgb_device = /dev/video0
+$(rm -rf /) = true
+unknown_key = 1
+CFG
+fu_load_config "$tmp/config"
+[[ ${FU_CONFIG[grace_seconds]} == 7 ]] && ok "config: valid int" || bad "config: valid int"
+[[ ${FU_CONFIG[scan_attempts]} == 2 ]] && ok "config: out of range ignored" || bad "config: out of range"
+[[ ${FU_CONFIG[lockout_failures]} == 5 ]] && ok "config: bad type ignored" || bad "config: bad type"
+[[ ${FU_CONFIG[enabled]} == false ]] && ok "config: bool" || bad "config: bool"
+[[ ${FU_CONFIG[ir_device]} == "${FU_DEFAULTS[ir_device]}" ]] && ok "config: path traversal ignored" || bad "config: path traversal"
+[[ ${FU_CONFIG[rgb_device]} == /dev/video0 ]] && ok "config: valid path" || bad "config: valid path"
+ln -s "$tmp/config" "$tmp/link"
+fu_load_config "$tmp/link"
+[[ ${FU_CONFIG[grace_seconds]} == 4 ]] && ok "config: symlink refused" || bad "config: symlink refused"
+printf 'enabled = false' >"$tmp/nonl"
+fu_load_config "$tmp/nonl"
+[[ ${FU_CONFIG[enabled]} == false ]] && ok "config: last line without newline" || bad "config: last line without newline"
+{ printf 'grace_seconds = 9   # %s\n' "$(printf 'x%.0s' {1..300})"; printf 'enabled = false\n'; } >"$tmp/long"
+fu_load_config "$tmp/long"
+[[ ${FU_CONFIG[enabled]} == false && ${FU_CONFIG[grace_seconds]} == 9 ]] && ok "config: long line does not split" || bad "config: long line (grace=${FU_CONFIG[grace_seconds]})"
+rm -rf "$tmp"
+
+# ---- PAM files: control flags
+pamf=share/pam/face-unlock
+howdy_line=$(grep -E '^auth.*pam_howdy' "$pamf")
+[[ $howdy_line == *auth_err=bad* && $howdy_line == *maxtries=bad* && $howdy_line == *ignore=2* && $howdy_line == *default=die* ]] \
+  && ok "pam: only a real Howdy miss is counted; PAM_IGNORE skips fail and pass" || bad "pam: howdy flags: $howdy_line"
+sudo_howdy=$(grep -E '^auth.*pam_howdy' share/pam/sudo-snippet)
+[[ $sudo_howdy == *auth_err=ignore* && $sudo_howdy == *ignore=2* && $sudo_howdy == *default=2* ]] \
+  && ok "pam: sudo snippet skips the counter on PAM_IGNORE and errors" || bad "pam: sudo howdy flags: $sudo_howdy"
+grep -q 'args.pose in ("left", "right") and args.opposite_of' lib/posecheck.py \
+  && ok "pose: opposite-of applies to left/right only" || bad "pose: opposite-of guard"
+head -1 lib/pam-gate | grep -q -- '-p' && ok "gate: bash -p shebang" || bad "gate: shebang"
+[[ $(grep -c 'pam_exec.so' "$pamf") == $(grep 'pam_exec.so' "$pamf" | grep -c 'ignore=ignore') ]] \
+  && ok "pam: pam_exec lines ignore PAM_IGNORE (setcred)" || bad "pam: pam_exec lines need ignore=ignore"
+! grep -rqE '\][[:space:]]+substack' share/pam bin && ok "pam: no [..] substack lines" || bad "pam: [..] substack is invalid"
+snip=share/pam/sudo-snippet
+mapfile -t rules < <(grep -E '^auth' "$snip")
+[[ ${#rules[@]} == 4 && ${rules[0]} == *default=3* && ${rules[2]} == *default=1* && ${rules[3]} == *success=done* ]] \
+  && ok "pam: sudo snippet jumps past itself on every miss" || bad "pam: sudo snippet jumps"
+grep -q 'setpriv' lib/pam-gate && ok "gate: drops root with setpriv" || bad "gate: no root drop"
+grep -q 'mv -fT' lib/common.sh && ok "state: mv -T never follows a symlinked dir" || bad "state: mv without -T"
+
+# ---- status: an empty attention.json gives present=null, not a crash
+fake_rt=$(fu_runtime_dir "$(id -u)")
+if [[ -d $fake_rt ]]; then
+  had_att=0; [[ -f $fake_rt/attention.json ]] && { had_att=1; cp -a "$fake_rt/attention.json" "$fake_rt/attention.json.bak"; }
+  : >"$fake_rt/attention.json"
+  [[ $(bin/face-unlock status --json 2>/dev/null | jq -c .present) == null ]] && ok "status: empty attention.json is safe" || bad "status: empty attention.json"
+  rm -f "$fake_rt/attention.json"
+  (( had_att )) && mv "$fake_rt/attention.json.bak" "$fake_rt/attention.json"
+fi
+
+# ---- round 3 regressions
+out=$(bin/face-unlock config set 2>&1); [[ $out == *"unknown key"* ]] && ok "config: empty key is refused cleanly" || bad "config: empty key: $out"
+grep -q 'sudo mv -fT -- "$stage" "$dest"' bin/face-unlock && ! grep -qE 'sudo install -m 644 [^|]*"\$PAM_DIR/' bin/face-unlock \
+  && ok "pam: root files are replaced by rename" || bad "pam: a direct sudo install to /etc/pam.d remains"
+bin/face-unlock status --json | jq -e 'has("lockscreenMatches")' >/dev/null && ok "status: short status has lockscreenMatches" || bad "status: lockscreenMatches"
+grep -q 'ENVIRON\["SNIP"\]' bin/face-unlock && ok "pam: sudo snippet passed via ENVIRON" || bad "pam: awk -v"
+grep -q 'time.monotonic() - last_seen' lib/attention.py && ok "attention: away time is monotonic" || bad "attention: wall clock"
+
+# ---- jq: present=false survives
+[[ $(echo '{"present":false}' | jq -c 'if .present == null then null else .present end') == false ]] \
+  && ok "status: present=false is kept" || bad "status: present=false"
+
+# ---- PAM gate
+PAM_USER=$(id -un); export PAM_USER
+gate=lib/pam-gate
+rundir=$(fu_runtime_dir "$(id -u)")
+backup=$(mktemp -d)
+[[ -d $rundir ]] && cp -a "$rundir/." "$backup/"
+rm -f "$rundir/state" "$rundir/lockdown"
+cfg_home=$(getent passwd "$PAM_USER" | cut -d: -f6)/.config/face-unlock/config
+limit=5
+if [[ -f $cfg_home ]]; then fu_load_config "$cfg_home"; limit=${FU_CONFIG[lockout_failures]}; fi
+
+if command -v omarchy-hw-laptop-closed >/dev/null && omarchy-hw-laptop-closed; then
+  echo "skip  PAM gate: the lid is closed"
+else
+  expect 0 "gate: check allows a scan" "$gate" check
+  for ((i = 1; i < limit; i++)); do expect 1 "gate: fail $i returns failure" "$gate" fail; done
+  expect 0 "gate: check still allows below the limit" "$gate" check
+  expect 1 "gate: fail $limit starts lockout" "$gate" fail
+  expect 1 "gate: check refuses during lockout" "$gate" check
+  [[ $(stat -c %a "$rundir/state") == 600 ]] && ok "gate: state file mode 600" || bad "gate: state mode"
+  rm -f "$rundir/state"
+  expect 0 "gate: check allows after lockout cleared" "$gate" check
+  : >"$rundir/lockdown"
+  expect 1 "gate: check refuses in lockdown" "$gate" check
+  rm -f "$rundir/lockdown"
+  "$gate" fail; "$gate" fail
+  expect 0 "gate: pass returns success" "$gate" pass
+  [[ $(fu_read_kv "$rundir/state" failures) == 0 ]] && ok "gate: pass clears failures" || bad "gate: pass clears"
+  expect 1 "gate: unknown mode refused" "$gate" whatever
+  PAM_USER='root;id' expect 1 "gate: bad user name refused" "$gate" check
+  PAM_USER='' expect 1 "gate: empty user refused" "$gate" check
+  # Lockout state that is not a number is read as 0, never as a shell value.
+  printf 'failures=0\nlockout_until=$(touch /tmp/fu-pwn)\n' >"$rundir/state"
+  expect 0 "gate: junk state ignored" "$gate" check
+  [[ ! -e /tmp/fu-pwn ]] && ok "gate: junk state not executed" || bad "gate: junk executed"
+fi
+rm -f "$rundir/state" "$rundir/lockdown"
+cp -a "$backup/." "$rundir/" 2>/dev/null || true
+rm -rf "$backup"
+
+# ---- lock screen patch
+up=${OMARCHY_PATH:-/usr/share/omarchy}/shell/plugins/lock
+if [[ -d $up ]]; then
+  t=$(mktemp -d); cp -a "$up/." "$t/"
+  expect 0 "patch: applies to the installed Omarchy lock plugin" patch -s -p1 -d "$t" --dry-run -i "$PWD/lockscreen/face-unlock.patch"
+  rm -rf "$t"
+fi
+
+# ---- plugin text safety: no raw Text in the plugin; PlainText.qml is the one
+# place that uses Text, and it sets Text.PlainText.
+raw=$(grep -rlE '^\s*Text \{' plugin --include=*.qml | grep -v 'components/PlainText.qml' || true)
+[[ -z $raw ]] && ok "qml: plugin uses PlainText only" || bad "qml: raw Text in: $raw"
+grep -q 'textFormat: Text.PlainText' plugin/boeycorp.face-unlock/components/PlainText.qml \
+  && ok "qml: PlainText sets Text.PlainText" || bad "qml: PlainText format"
+added_texts=$(grep -c '^+\s*Text {' lockscreen/face-unlock.patch); added_plain=$(grep -c '^+\s*textFormat: Text.PlainText' lockscreen/face-unlock.patch)
+[[ $added_texts == "$added_plain" ]] && ok "qml: all added Text in the patch is PlainText" || bad "qml: patch Text $added_texts vs PlainText $added_plain"
+# Property names that start with "on" + capital are read as signal handlers.
+bad_props=$(grep -rnE 'property [a-z]+ on[A-Z]' plugin --include=*.qml || true)
+[[ -z $bad_props ]] && ok "qml: no on* property names" || bad "qml: on* property: $bad_props"
+# Every string key the plugin uses exists in en.json.
+missing=""
+while IFS= read -r key; do
+  jq -e --arg k "$key" 'has($k)' plugin/boeycorp.face-unlock/i18n/en.json >/dev/null || missing+=" $key"
+done < <(grep -ohE 'strings\.tn?\("[a-zA-Z.]+[a-zA-Z]"' plugin -r --include=*.qml | sed -E 's/strings\.tn?\("//; s/"$//' | sort -u)
+[[ -z $missing ]] && ok "i18n: every key exists" || bad "i18n: missing:$missing"
+
+# ---- shellcheck
+if command -v shellcheck >/dev/null; then
+  expect 0 "shellcheck" shellcheck -x -P lib bin/face-unlock lib/pam-gate lib/common.sh share/hooks/face-unlock.hook tests/run.sh tests/render-ui.sh tests/compile-lock.sh
+fi
+python3 -m py_compile lib/attention.py lib/posecheck.py && ok "python: compiles" || bad "python: compiles"
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+(( fail == 0 ))
