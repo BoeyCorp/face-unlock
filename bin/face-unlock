@@ -517,6 +517,23 @@ model_files() {
   done | sort
 }
 
+models_readable() {
+  [[ -r $MODEL_PINS && -s $MODEL_PINS ]] || return 1
+  local line path dir
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    path=${line#*  }
+    [[ $path != "$line" ]] || path=${line#* \*}
+    dir=$(dirname -- "$path")
+    if [[ -e $path ]]; then
+      [[ -r $path ]] || return 1
+    else
+      [[ -x $dir && -r $dir ]] || return 1
+    fi
+  done <"$MODEL_PINS"
+  return 0
+}
+
 cmd_models() {
   case ${1:-verify} in
     pin)
@@ -538,8 +555,13 @@ cmd_models() {
       ;;
     verify)
       [[ -f $MODEL_PINS ]] || { say "No pins yet. Run: face-unlock models pin"; return 2; }
-      if sudo sha256sum --quiet --check "$MODEL_PINS"; then say "Models match the pins."
-      else die "model hashes do not match the pins"; fi
+      if models_readable; then
+        if sha256sum --quiet --check "$MODEL_PINS"; then say "Models match the pins."
+        else die "model hashes do not match the pins"; fi
+      else
+        if sudo sha256sum --quiet --check "$MODEL_PINS"; then say "Models match the pins."
+        else die "model hashes do not match the pins"; fi
+      fi
       ;;
     *) die "usage: face-unlock models [pin|verify]" ;;
   esac
@@ -739,7 +761,10 @@ cmd_selftest() {
   for d in "${HOWDY_MODEL_DIRS[@]}"; do [[ -d $d ]] && found=1; done
   (( found )) && check PASS "models dir" "present" || check FAIL "models dir" "run: sudo howdy download-models"
   if [[ -f $MODEL_PINS ]]; then
-    if sudo -n true 2>/dev/null; then
+    if models_readable; then
+      sha256sum --quiet --check "$MODEL_PINS" >/dev/null 2>&1 \
+        && check PASS "model hashes" "match pins" || check FAIL "model hashes" "do not match $MODEL_PINS"
+    elif sudo -n true 2>/dev/null; then
       sudo -n sha256sum --quiet --check "$MODEL_PINS" >/dev/null 2>&1 \
         && check PASS "model hashes" "match pins" || check FAIL "model hashes" "do not match $MODEL_PINS"
     else
