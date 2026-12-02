@@ -27,17 +27,18 @@ ColumnLayout {
     return out
   }
 
-  // Radio buttons, like Agent Hub choices: one row per camera.
+  // Selectable camera rows: one Omarchy-styled row per camera.
   component CameraChoice: ColumnLayout {
     id: camChoice
     property string label: ""
     property string key: ""
     Layout.fillWidth: true
-    spacing: 2
-    PlainText { text: camChoice.label; bold: true }
+    spacing: 4
+    PlainText { text: camChoice.label; bold: true; color: t.dim; font.pixelSize: t.sizeNote }
     ChoiceRows {
       current: String(tab.cfg[camChoice.key] || "")
       choices: tab.cameraOptions.map(function(o) { return { id: o.value, label: o.label } })
+      accent: t.areaSystem
       enabled: !tab.fu.busy
       onPicked: function(id) { tab.fu.setConfig(camChoice.key, id) }
     }
