@@ -451,7 +451,7 @@ cmd_snapshots() {
 
 find_yunet() {
   local d f
-  for d in "${HOWDY_MODEL_DIRS[@]}" /usr/share/opencv4/models /usr/share/face-unlock/models; do
+  for d in "${HOWDY_MODEL_DIRS[@]}" /usr/share/opencv5/models /usr/share/opencv4/models /usr/share/face-unlock/models; do
     for f in "$d"/face_detection_yunet*.onnx; do
       [[ -r $f ]] && { echo "$f"; return 0; }
     done

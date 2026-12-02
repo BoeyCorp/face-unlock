@@ -2,10 +2,12 @@
 
 Off by default. Turn on with `face-unlock attention on` or from the bar widget.
 
-Every few seconds the daemon opens the IR camera, reads one frame, closes the
-camera, and looks for a face. If it sees no face for `attention_away_seconds`,
-it locks the screen. It publishes only {present, lastSeen, state} to
-$XDG_RUNTIME_DIR/face-unlock/attention.json. It never saves a frame.
+Every few seconds the daemon opens the IR camera, reads a short burst to catch
+a lit IR strobe frame, closes the camera, and looks for a face (using Howdy's
+YuNet detector when available, or OpenCV's Haar cascade as a fallback). If it
+sees no face for `attention_away_seconds`, it locks the screen. It publishes
+only {present, lastSeen, state} to $XDG_RUNTIME_DIR/face-unlock/attention.json.
+It never saves a frame.
 
 Safety rules:
   * If the camera is busy or fails, the state is "unknown". Unknown never locks.
@@ -36,6 +38,7 @@ DEFAULTS = {
 RANGES = {"attention_away_seconds": (15, 1800), "attention_interval_seconds": (2, 60)}
 LINE = re.compile(r"^\s*([a-z_]+)\s*=\s*([^\s#]+)\s*(#.*)?$")
 DEVICE = re.compile(r"^/dev/[A-Za-z0-9._:/-]+$")
+YUNET_SCORE = 0.55
 
 HOME = Path.home()
 # Fixed path: pam-gate and the CLI read the same file (see bin/face-unlock).
@@ -43,16 +46,85 @@ CONFIG = HOME / ".config" / "face-unlock" / "config"
 RUNDIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "face-unlock"
 STATUS = RUNDIR / "attention.json"
 
+
+def yunet_candidates():
+    dirs = [
+        Path("/usr/share/howdy/models"),
+        Path("/usr/lib/security/howdy/models"),
+        Path("/etc/howdy/models"),
+        Path("/usr/share/face-unlock/models"),
+    ]
+    dirs += sorted(Path("/usr/share").glob("opencv*/models"), reverse=True)
+    paths = []
+    for d in dirs:
+        try:
+            paths += sorted(d.glob("face_detection_yunet*.onnx"), reverse=True)
+        except OSError:
+            continue
+    return paths
+
+
 def cascade_candidates():
     paths = []
     data = getattr(cv2, "data", None)
     if data is not None:
         paths.append(Path(data.haarcascades) / "haarcascade_frontalface_default.xml")
+    paths += sorted(
+        Path("/usr/share").glob("opencv*/haarcascades/haarcascade_frontalface_default.xml"),
+        reverse=True,
+    )
     paths += [
+        Path("/usr/share/opencv5/haarcascades/haarcascade_frontalface_default.xml"),
         Path("/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"),
         Path("/usr/share/opencv/haarcascades/haarcascade_frontalface_default.xml"),
     ]
     return paths
+
+
+class FaceDetector:
+    """Prefers YuNet (accurate on IR frames), falling back to OpenCV Haar cascade."""
+
+    def __init__(self):
+        self.yunet_path = None
+        self.yunet = None
+        self.yunet_size = None
+        self.cascade = None
+
+        if hasattr(cv2, "FaceDetectorYN"):
+            for p in yunet_candidates():
+                if p.is_file() and os.access(p, os.R_OK):
+                    self.yunet_path = str(p)
+                    break
+
+        if self.yunet_path is None:
+            for p in cascade_candidates():
+                if p.is_file() and os.access(p, os.R_OK):
+                    c = cv2.CascadeClassifier(str(p))
+                    if not c.empty():
+                        self.cascade = c
+                        break
+
+    @property
+    def ready(self):
+        return self.yunet_path is not None or self.cascade is not None
+
+    def has_face(self, frame):
+        if self.yunet_path is not None:
+            img = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR) if frame.ndim == 2 else frame
+            h, w = img.shape[:2]
+            if self.yunet is None:
+                self.yunet = cv2.FaceDetectorYN.create(self.yunet_path, "", (w, h), YUNET_SCORE)
+                self.yunet_size = (w, h)
+            elif self.yunet_size != (w, h):
+                self.yunet.setInputSize((w, h))
+                self.yunet_size = (w, h)
+            _, faces = self.yunet.detect(img)
+            return faces is not None and len(faces) > 0
+
+        gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = cv2.equalizeHist(gray)
+        faces = self.cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(80, 80))
+        return len(faces) > 0
 
 
 def load_config():
@@ -103,22 +175,21 @@ def grab_frame(device):
     try:
         if not cap.isOpened():
             return None
-        frame = None
-        # The first frames after the IR emitter starts are often dark.
-        for _ in range(4):
+        best = None
+        best_mean = -1.0
+        # Strobing IR cameras light every second frame and initial frames can be dark:
+        # read a short burst and keep the brightest frame.
+        for _ in range(6):
             ok, frame = cap.read()
-            if not ok:
-                return None
-        return frame
+            if not ok or frame is None:
+                continue
+            mean = float(frame.mean())
+            if mean > best_mean:
+                best_mean = mean
+                best = frame
+        return best
     finally:
         cap.release()
-
-
-def face_in(frame, cascade):
-    gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    gray = cv2.equalizeHist(gray)
-    faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(80, 80))
-    return len(faces) > 0
 
 
 def lock_screen():
@@ -140,11 +211,10 @@ def publish(state, present, last_seen):
 
 
 def main():
-    cascade_path = next((p for p in cascade_candidates() if p.is_file()), None)
-    if cascade_path is None:
-        print("attention: no Haar face cascade found", file=sys.stderr)
+    detector = FaceDetector()
+    if not detector.ready:
+        print("attention: no YuNet model or Haar face cascade found", file=sys.stderr)
         return 1
-    cascade = cv2.CascadeClassifier(str(cascade_path))
 
     # An Event, not a flag: time.sleep() would finish its whole wait after
     # SIGTERM (PEP 475), and `systemctl stop` would hang for up to a minute.
@@ -184,7 +254,7 @@ def main():
             # Camera busy (a video call) or broken: never lock on unknown.
             publish("unknown", None, last_seen)
             last_seen = time.monotonic()
-        elif face_in(frame, cascade):
+        elif detector.has_face(frame):
             last_seen = time.monotonic()
             publish("watching", True, last_seen)
         else:
