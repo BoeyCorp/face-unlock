@@ -225,7 +225,7 @@ ColumnLayout {
       Layout.fillWidth: true
       spacing: 6
       ActionButton { iconText: "\u{F012C}"; iconColor: t.green; label: strings.t("action.runSelftest"); enabled: !tab.fu.selftestRunning; onClicked: tab.fu.runSelftest() }
-      ActionButton { iconText: "\u{F0E1E}"; label: strings.t("action.selftestTerminal"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock selftest") } }
+      ActionButton { iconText: "\u{F0E1E}"; label: strings.t("action.selftestTerminal"); tooltipText: strings.t("tip.selftestTerminal"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock selftest") } }
     }
   }
 
@@ -238,7 +238,7 @@ ColumnLayout {
       spacing: 6
       ActionButton { iconText: "\u{F099D}"; red: true; label: strings.t("action.lockdownNow"); enabled: tab.fu.installed; onClicked: { tab.closeRequested(); tab.fu.run(["lock", "--panic"]) } }
       ActionButton { iconText: "\u{F0379}"; label: strings.t("action.previewLock"); onClicked: { tab.closeRequested(); tab.fu.run(["preview", "scanning"]) } }
-      ActionButton { iconText: "\u{F0100}"; sudo: true; label: strings.t("action.testCamera"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera test") } }
+      ActionButton { iconText: "\u{F0100}"; sudo: true; label: strings.t("action.testCamera"); tooltipText: strings.t("tip.testCamera"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera test") } }
     }
   }
 }

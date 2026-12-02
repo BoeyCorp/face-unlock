@@ -206,6 +206,14 @@ while IFS= read -r key; do
 done < <(grep -ohE 'strings\.tn?\("[a-zA-Z.]+[a-zA-Z]"' plugin -r --include=*.qml | sed -E 's/strings\.tn?\("//; s/"$//' | sort -u)
 [[ -z $missing ]] && ok "i18n: every key exists" || bad "i18n: missing:$missing"
 
+# ---- plugin path hardening & sudo preview safety
+! grep -qE '(\[|execDetached\(\[)"face-unlock"' plugin/boeycorp.face-unlock/components/FaceUnlockService.qml \
+  && ok "qml: FaceUnlockService uses absolute verified CLI path" || bad "qml: bare face-unlock in FaceUnlockService"
+grep -q 'if (previewMode) { hide(); return }' plugin/boeycorp.face-unlock/SudoPrompt.qml \
+  && ok "qml: sudo preview never writes answer or signals PID" || bad "qml: sudo preview guard missing"
+grep -q 'boeycorp.face-unlock.sudo preview' bin/face-unlock \
+  && ok "cli: preview sudo IPC wired" || bad "cli: preview sudo missing"
+
 # ---- plugin manifest (Omarchy Plugin Store & omarchy plugin add)
 [[ -f manifest.json ]] && ok "manifest: root manifest.json exists" || bad "manifest: missing root manifest.json"
 [[ ! -e plugin/boeycorp.face-unlock/manifest.json ]] && ok "manifest: single root manifest only" || bad "manifest: duplicate nested manifest"

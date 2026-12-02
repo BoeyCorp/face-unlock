@@ -12,6 +12,7 @@ BorderSurface {
   property bool sudo: false
   property bool red: false
   property bool active: false
+  property string tooltipText: ""
   property color iconColor: red ? t.urgent : t.accent
   signal clicked()
 
@@ -72,5 +73,13 @@ BorderSurface {
     enabled: btn.enabled
     cursorShape: btn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     onClicked: btn.clicked()
+  }
+
+  PanelToolTip {
+    visible: btn.tooltipText !== "" && mouse.containsMouse
+    delay: 220
+    width: 280
+    fontSize: t.sizeNote + 1
+    text: btn.tooltipText
   }
 }

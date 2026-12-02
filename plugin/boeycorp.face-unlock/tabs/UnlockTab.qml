@@ -103,6 +103,7 @@ ColumnLayout {
         iconColor: tab.strictPreset === "strict" ? t.urgent : t.accent
         active: tab.strictPreset === "strict"
         label: strings.t("strict.strictShort")
+        tooltipText: strings.t("tip.strictness").arg("face-unlock sensitivity strict")
         enabled: tab.sys.howdy === true
         onClicked: tab.pickStrictness("strict")
       }
@@ -111,6 +112,7 @@ ColumnLayout {
         iconColor: tab.strictPreset === "balanced" ? t.warning : t.accent
         active: tab.strictPreset === "balanced"
         label: strings.t("strict.balancedShort")
+        tooltipText: strings.t("tip.strictness").arg("face-unlock sensitivity balanced")
         enabled: tab.sys.howdy === true
         onClicked: tab.pickStrictness("balanced")
       }
@@ -119,6 +121,7 @@ ColumnLayout {
         iconColor: tab.strictPreset === "lenient" ? t.green : t.accent
         active: tab.strictPreset === "lenient"
         label: strings.t("strict.lenientShort")
+        tooltipText: strings.t("tip.strictness").arg("face-unlock sensitivity lenient")
         enabled: tab.sys.howdy === true
         onClicked: tab.pickStrictness("lenient")
       }
@@ -127,6 +130,7 @@ ColumnLayout {
         iconColor: tab.strictPreset === "custom" ? t.accent : t.dim
         active: tab.strictPreset === "custom"
         label: strings.t("strict.custom")
+        tooltipText: strings.t("tip.strictness").arg("face-unlock sensitivity <0.5–0.95>")
         enabled: tab.sys.howdy === true
         onClicked: tab.pickStrictness("custom")
       }
@@ -164,9 +168,10 @@ ColumnLayout {
       spacing: 6
       ActionButton {
         iconText: "\u{F0415}"; sudo: true; label: strings.t("action.enroll5"); enabled: tab.sys.howdy === true
+        tooltipText: strings.t("tip.enroll").arg(poseGuide.checked ? "face-unlock enroll" : "face-unlock enroll --no-guide")
         onClicked: { tab.closeRequested(); tab.fu.runInTerminal(poseGuide.checked ? "face-unlock enroll" : "face-unlock enroll --no-guide") }
       }
-      ActionButton { iconText: "\u{F0450}"; sudo: true; label: strings.t("action.refreshList"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock profiles list") } }
+      ActionButton { iconText: "\u{F0450}"; sudo: true; label: strings.t("action.refreshList"); tooltipText: strings.t("tip.refreshList"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock profiles list") } }
     }
   }
 

@@ -109,6 +109,7 @@ Item {
     Behavior on y { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
 
     catalog: strings
+    preview: prompt.previewMode === true
     phase: prompt.phase
     noticeReason: prompt.noticeReason
     command: prompt.request ? prompt.request.command : ""

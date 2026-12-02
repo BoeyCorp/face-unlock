@@ -3,8 +3,10 @@ import Quickshell
 import Quickshell.Io
 
 // One source of face-unlock state for the bar card and the settings window.
-// It only reads state and runs `face-unlock` commands. The PAM gate enforces
-// every rule, so nothing here can unlock the computer or weaken a rule.
+// It only reads state and runs the root-owned `face-unlock` binary at a fixed
+// system path (/usr/local/bin/face-unlock or /usr/bin/face-unlock), never via
+// bare PATH lookup. The PAM gate enforces every rule, so nothing here can
+// unlock the computer or weaken a rule.
 Item {
   id: svc
   visible: false
@@ -18,6 +20,9 @@ Item {
   property string errorText: ""
   property int lockoutLeft: 0
   property bool refreshPending: false
+  property bool _selftestQueued: false
+  // Verified root-owned executable path, or "" if not installed.
+  property string cliPath: ""
   // Latest attention.json: { state, present, lastSeen }, or null.
   property var attention: null
   // attention.json wins whenever it exists, even with present = null (paused,
@@ -33,6 +38,7 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR")
+  readonly property string omarchyBinDir: "/usr/share/omarchy/bin"
 
   readonly property bool available: status !== null
   readonly property var config: status && status.config ? status.config : ({})
@@ -73,36 +79,62 @@ Item {
     return m + ":" + (s < 10 ? "0" : "") + s
   }
 
-  function refresh() {
+  function _startRefresh() {
+    if (svc.cliPath === "") return
     if (statusProc.running) { refreshPending = true; return }
-    statusProc.command = full ? ["face-unlock", "status", "--json", "--full"] : ["face-unlock", "status", "--json"]
+    statusProc.command = full ? [svc.cliPath, "status", "--json", "--full"] : [svc.cliPath, "status", "--json"]
     statusProc.running = true
   }
 
+  function refresh() {
+    if (svc.cliPath === "") {
+      if (!resolveProc.running) resolveProc.running = true
+      return
+    }
+    _startRefresh()
+  }
+
   function runSelftest() {
+    if (svc.cliPath === "") {
+      _selftestQueued = true
+      if (!resolveProc.running) resolveProc.running = true
+      return
+    }
     if (selftestProc.running) return
     selftestRunning = true
+    selftestProc.command = [svc.cliPath, "selftest", "--json"]
     selftestProc.running = true
   }
 
   // Values come only from fixed keys in the UI and from integer steppers.
   function setConfig(key, value) {
-    if (busy) return
+    if (busy || svc.cliPath === "") return
     busy = true
     errorText = ""
-    setProc.command = ["face-unlock", "config", "set", key, String(value)]
+    setProc.command = [svc.cliPath, "config", "set", key, String(value)]
     setProc.running = true
   }
 
   function run(args) {
-    Quickshell.execDetached(["face-unlock"].concat(args))
+    if (svc.cliPath === "") return
+    Quickshell.execDetached([svc.cliPath].concat(args))
     delayedRefresh.restart()
+  }
+
+  // Trigger the shell-local sudo banner preview directly (no sudo, no CLI dependency).
+  function previewSudo() {
+    Quickshell.execDetached([svc.omarchyBinDir + "/omarchy-shell", "boeycorp.face-unlock.sudo", "preview"])
   }
 
   // For actions that need sudo or show output: a floating terminal.
   // `command` is always a fixed string from this plugin, never user text.
+  // Rewrites fixed `face-unlock` invocations to the verified root-owned path.
   function runInTerminal(command) {
-    Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", command])
+    var cmd = String(command || "")
+    if (svc.cliPath !== "") {
+      cmd = cmd.replace(/(^|&&\s*|then\s+)face-unlock\b/g, "$1" + svc.cliPath)
+    }
+    Quickshell.execDetached([svc.omarchyBinDir + "/omarchy-launch-floating-terminal-with-presentation", cmd])
     delayedRefresh.interval = 4000
     delayedRefresh.restart()
   }
@@ -113,6 +145,29 @@ Item {
   property bool autoRefresh: true
   Component.onCompleted: { _ready = true; if (autoRefresh) refresh() }
 
+  // Verify a root-owned, non-symlink face-unlock binary in standard system paths.
+  Process {
+    id: resolveProc
+    command: ["/usr/bin/bash", "-c",
+      "for p in /usr/local/bin/face-unlock /usr/bin/face-unlock; do " +
+      "[ -f \"$p\" ] && [ -x \"$p\" ] && [ ! -L \"$p\" ] && [ \"$(/usr/bin/stat -c %u -- \"$p\")\" = 0 ] && { printf '%s' \"$p\"; exit 0; }; " +
+      "done; exit 1"]
+    stdout: StdioCollector { id: resolveOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      var p = exitCode === 0 ? String(resolveOut.text || "").trim() : ""
+      svc.cliPath = (p === "/usr/local/bin/face-unlock" || p === "/usr/bin/face-unlock") ? p : ""
+      if (svc.cliPath !== "") {
+        svc._startRefresh()
+        if (svc._selftestQueued) { svc._selftestQueued = false; svc.runSelftest() }
+      } else {
+        svc.status = null
+        svc.selftest = null
+        svc.selftestRunning = false
+        svc._selftestQueued = false
+      }
+    }
+  }
+
   Process {
     id: statusProc
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
@@ -120,6 +175,9 @@ Item {
       var parsed = null
       if (exitCode === 0) {
         try { parsed = JSON.parse(String(statusOut.text || "")) } catch (e) { parsed = null }
+      } else {
+        // Re-check binary location on next refresh if the binary was moved/removed.
+        svc.cliPath = ""
       }
       svc.status = parsed
       if (parsed && !svc.watchesArmed) {
@@ -133,7 +191,6 @@ Item {
 
   Process {
     id: selftestProc
-    command: ["face-unlock", "selftest", "--json"]
     onRunningChanged: if (!running) svc.selftestRunning = false
     stdout: StdioCollector { id: selftestOut; waitForEnd: true }
     onExited: function(exitCode) {

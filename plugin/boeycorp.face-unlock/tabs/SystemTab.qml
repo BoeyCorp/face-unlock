@@ -58,7 +58,7 @@ ColumnLayout {
     }
     Flow {
       Layout.fillWidth: true
-      ActionButton { iconText: "\u{F0100}"; sudo: true; label: strings.t("action.testCamera"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera test") } }
+      ActionButton { iconText: "\u{F0100}"; sudo: true; label: strings.t("action.testCamera"); tooltipText: strings.t("tip.testCamera"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera test") } }
     }
   }
 
@@ -76,8 +76,8 @@ ColumnLayout {
     Flow {
       Layout.fillWidth: true
       spacing: 6
-      ActionButton { iconText: "\u{F012C}"; iconColor: t.green; sudo: true; label: strings.t("action.install"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock pam enable") } }
-      ActionButton { iconText: "\u{F0A7A}"; red: true; sudo: true; label: strings.t("action.remove"); enabled: tab.fu.installed; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock pam disable") } }
+      ActionButton { iconText: "\u{F012C}"; iconColor: t.green; sudo: true; label: strings.t("action.install"); tooltipText: strings.t("tip.pamInstall"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock pam enable") } }
+      ActionButton { iconText: "\u{F0A7A}"; red: true; sudo: true; label: strings.t("action.remove"); tooltipText: strings.t("tip.pamRemove"); enabled: tab.fu.installed; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock pam disable") } }
     }
   }
 
@@ -105,9 +105,9 @@ ColumnLayout {
     Flow {
       Layout.fillWidth: true
       spacing: 6
-      ActionButton { iconText: "\u{F0450}"; label: strings.t("action.rebuild"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock lockscreen apply && omarchy restart shell") } }
-      ActionButton { iconText: "\u{F033E}"; label: strings.t("action.stockLock"); enabled: tab.fu.lockscreenApplied; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock lockscreen remove && omarchy restart shell") } }
-      ActionButton { iconText: "\u{F0493}"; label: strings.t("action.runSetup"); visible: tab.sys.updateHook !== true; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock setup") } }
+      ActionButton { iconText: "\u{F0450}"; label: strings.t("action.rebuild"); tooltipText: strings.t("tip.rebuildLock"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock lockscreen apply && omarchy restart shell") } }
+      ActionButton { iconText: "\u{F033E}"; label: strings.t("action.stockLock"); tooltipText: strings.t("tip.stockLock"); enabled: tab.fu.lockscreenApplied; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock lockscreen remove && omarchy restart shell") } }
+      ActionButton { iconText: "\u{F0493}"; label: strings.t("action.runSetup"); tooltipText: strings.t("tip.runSetup"); visible: tab.sys.updateHook !== true; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock setup") } }
     }
   }
 
@@ -128,8 +128,8 @@ ColumnLayout {
     Flow {
       Layout.fillWidth: true
       spacing: 6
-      ActionButton { iconText: "\u{F0306}"; label: strings.t("action.pin"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock models pin") } }
-      ActionButton { iconText: "\u{F012C}"; iconColor: t.green; label: strings.t("action.verify"); enabled: tab.sys.modelsPinned === true; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock models verify") } }
+      ActionButton { iconText: "\u{F0306}"; sudo: true; label: strings.t("action.pin"); tooltipText: strings.t("tip.modelsPin"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock models pin") } }
+      ActionButton { iconText: "\u{F012C}"; iconColor: t.green; label: strings.t("action.verify"); tooltipText: strings.t("tip.modelsVerify"); enabled: tab.sys.modelsPinned === true; onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock models verify") } }
     }
   }
 
@@ -142,9 +142,9 @@ ColumnLayout {
     Flow {
       Layout.fillWidth: true
       spacing: 6
-      ActionButton { iconText: "\u{F024B}"; label: strings.t("action.openEditor"); onClicked: { tab.closeRequested(); Quickshell.execDetached(["omarchy-launch-editor", tab.fu.home + "/.config/face-unlock/config"]) } }
+      ActionButton { iconText: "\u{F024B}"; label: strings.t("action.openEditor"); onClicked: { tab.closeRequested(); Quickshell.execDetached([tab.fu.omarchyBinDir + "/omarchy-launch-editor", tab.fu.home + "/.config/face-unlock/config"]) } }
       ActionButton {
-        iconText: "\u{F0450}"; red: true; label: strings.t("action.reset")
+        iconText: "\u{F0450}"; red: true; label: strings.t("action.reset"); tooltipText: strings.t("tip.configReset")
         onClicked: { tab.closeRequested(); tab.fu.runInTerminal("read -rp 'Reset all settings to defaults? Type yes: ' a; if [[ $a == yes ]]; then face-unlock config reset; else echo Cancelled.; fi") }
       }
     }

@@ -55,7 +55,7 @@ face-unlock <command> [args]
 | Command | Root? | Description |
 |---|---|---|
 | `face-unlock lockscreen [status\|apply\|remove]` | No | Checks, builds/rebuilds (`omarchy.lock` + `lockscreen/face-unlock.patch` → `boeycorp.lock`), or removes the patched lock screen plugin and restores stock `omarchy.lock`. |
-| `face-unlock preview [state]` | No | Previews a lock screen face state without locking: `scanning`, `ready`, `waiting`, `matched`, `rejected`, `paused`, `lockout`, or `lockdown`. |
+| `face-unlock preview [state\|sudo]` | No | Previews a lock screen face state (`scanning`, `ready`, `waiting`, `matched`, `rejected`, `paused`, `lockout`, `lockdown`) or a safe sample of the `sudo` confirmation banner (`sudo`) without locking or running `sudo`. |
 | `face-unlock probe` | No | Internal helper queried by the patched lock screen (replaces legacy `fprintd-list` shim). |
 | `face-unlock hook <event>` | No | Internal helper called by the lock screen (`unlocked [face\|password]`, `password-failed`, `face-failed`). Cannot unlock anything. |
 
@@ -72,6 +72,7 @@ omarchy-shell boeycorp.face-unlock settings
 omarchy-shell boeycorp.face-unlock settingsTab overview   # overview|unlock|attention|security|system
 
 # Sudo confirmation banner (used by lib/pam-gate)
+omarchy-shell boeycorp.face-unlock.sudo preview
 omarchy-shell boeycorp.face-unlock.sudo request '<json>'
 omarchy-shell boeycorp.face-unlock.sudo update <id> <matched|rejected|timeout|closed>
 omarchy-shell boeycorp.face-unlock.sudo notice <lockdown|lockout>

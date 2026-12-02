@@ -943,7 +943,11 @@ cmd_camera() {
 
 cmd_preview() {
   local state=${1:-scanning}
-  omarchy-shell lock previewFace "$state"
+  if [[ $state == sudo ]]; then
+    omarchy-shell boeycorp.face-unlock.sudo preview
+  else
+    omarchy-shell lock previewFace "$state"
+  fi
 }
 
 cmd_lockout() {
@@ -1017,7 +1021,7 @@ Usage: face-unlock <command> [args]
   sensitivity [strict|balanced|lenient|<n>]  Howdy sface_threshold (higher is stricter)
   sound test match|reject   Play a sound
   camera test               Open the IR camera with face tracking (sudo howdy test)
-  preview [state]           Show the lock screen in a face state, without a lock
+  preview [state|sudo]      Preview a lock screen face state or the sudo banner
   lockout [status|clear]    Show or clear a face lockout
   probe                     Used by the lock screen
   hook <event>              Used by the lock screen

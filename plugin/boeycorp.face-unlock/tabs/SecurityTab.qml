@@ -112,6 +112,7 @@ ColumnLayout {
       ActionButton { iconText: "\u{F024B}"; label: strings.t("action.openFolder"); onClicked: { tab.closeRequested(); tab.fu.run(["snapshots", "open"]) } }
       ActionButton {
         iconText: "\u{F0A7A}"; red: true; label: strings.t("action.deleteAll"); enabled: (tab.sys.snapshotCount || 0) > 0
+        tooltipText: strings.t("tip.deletePhotos")
         onClicked: { tab.closeRequested(); tab.fu.runInTerminal("read -rp 'Delete all photos? Type yes: ' a; if [[ $a == yes ]]; then face-unlock snapshots purge; else echo Cancelled.; fi") }
       }
     }
@@ -133,6 +134,16 @@ ColumnLayout {
       checked: tab.sys.sudoFace === true
       enabled: tab.fu.installed
       onToggled: { tab.closeRequested(); tab.fu.runInTerminal(tab.sys.sudoFace === true ? "face-unlock pam sudo off" : "face-unlock pam sudo on") }
+    }
+    Flow {
+      Layout.fillWidth: true
+      spacing: 6
+      ActionButton {
+        iconText: "\u{F0379}"
+        label: strings.t("action.previewSudo")
+        tooltipText: strings.t("tip.previewSudo")
+        onClicked: { tab.closeRequested(); tab.fu.previewSudo() }
+      }
     }
   }
 }

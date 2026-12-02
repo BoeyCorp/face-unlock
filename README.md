@@ -219,8 +219,9 @@ tests/compile-lock.sh
 # Render all bar panel tabs and sudo banner views with mock data (requires active Omarchy session)
 tests/render-ui.sh
 
-# Preview any lock screen face state without locking
+# Preview any lock screen face state or the sudo confirmation banner safely
 face-unlock preview scanning   # waiting, scanning, ready, matched, rejected, paused, lockout, lockdown
+face-unlock preview sudo       # interactive sample of the sudo Allow banner (no command runs)
 ```
 
 ---

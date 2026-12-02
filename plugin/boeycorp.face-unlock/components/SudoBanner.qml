@@ -8,6 +8,7 @@ Rectangle {
   id: banner
 
   property var catalog: null
+  property bool preview: false
   property string phase: ""
   property string noticeReason: ""
   property string command: ""
@@ -130,9 +131,27 @@ Rectangle {
             font.pixelSize: 10
           }
         }
+        Rectangle {
+          id: previewChip
+          visible: banner.preview
+          width: previewChipText.implicitWidth + 12; height: previewChipText.implicitHeight + 4
+          color: t.alpha(t.accent, 0.18)
+          border.width: 1
+          border.color: t.alpha(t.accent, 0.55)
+          radius: 2
+          anchors.verticalCenter: parent.verticalCenter
+          PlainText {
+            id: previewChipText
+            anchors.centerIn: parent
+            text: banner.tr("sudo.previewTag")
+            color: t.accent
+            bold: true
+            font.pixelSize: 10
+          }
+        }
         PlainText {
           visible: !banner.isNotice
-          width: parent.width - chip.width - 10
+          width: parent.width - chip.width - (previewChip.visible ? previewChip.width + 10 : 0) - 10
           text: "# " + banner.command
           elide: Text.ElideRight
           font.pixelSize: 15
@@ -145,16 +164,22 @@ Rectangle {
         elide: Text.ElideRight
         color: t.dim
         font.pixelSize: 11
-        text: banner.windowClass !== ""
-          ? banner.tr("sudo.from").arg(banner.windowClass).arg(banner.workspace).arg(banner.pid)
-          : banner.tr("sudo.fromPid").arg(banner.pid)
+        text: banner.preview
+          ? (banner.windowClass !== "" ? banner.tr("sudo.previewFrom").arg(banner.windowClass) : banner.tr("sudo.previewMeta"))
+          : (banner.windowClass !== ""
+            ? banner.tr("sudo.from").arg(banner.windowClass).arg(banner.workspace).arg(banner.pid)
+            : banner.tr("sudo.fromPid").arg(banner.pid))
       }
       PlainText {
         width: parent.width
         wrapMode: Text.WordWrap
         color: banner.tone
         font.pixelSize: 13
-        text: banner.isNotice ? banner.tr("sudo." + banner.noticeReason) : banner.tr("sudo." + (banner.phase || "scanning"))
+        text: banner.isNotice
+          ? banner.tr("sudo." + banner.noticeReason)
+          : (banner.preview && banner.phase === "matched"
+            ? banner.tr("sudo.previewMatched")
+            : banner.tr("sudo." + (banner.phase || "scanning")))
       }
     }
 

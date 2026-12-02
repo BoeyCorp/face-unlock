@@ -32,6 +32,7 @@ Item {
   property string phase: ""
   property string noticeReason: ""
   property int secondsLeft: 0
+  property bool previewMode: false
   // The window that ran sudo: { x, y, w, h, cls, ws, onScreen }, or null.
   property var target: null
 
@@ -47,7 +48,7 @@ Item {
     target: "boeycorp.face-unlock.sudo"
 
     function request(payload: string): string {
-      if (root.interactive) return "busy"
+      if (root.interactive && !root.previewMode) return "busy"
       var o = null
       try { o = JSON.parse(String(payload).slice(0, 8192)) } catch (e) { return "bad" }
       var r = root.validRequest(o)
@@ -56,7 +57,15 @@ Item {
       return "ok"
     }
 
+    // Visual-only preview (face-unlock preview sudo): never writes an answer or signals any process.
+    function preview(): string {
+      if (root.interactive) return "busy"
+      root.openPreview()
+      return "ok"
+    }
+
     function update(id: string, phase: string): string {
+      if (root.previewMode) return "gone"
       if (!root.request || String(id) !== root.request.id) return "gone"
       if (phase === "matched") {
         if (root.phase !== "scanning") return "gone"
@@ -107,6 +116,8 @@ Item {
 
   function open(r) {
     closeTimer.stop()
+    previewTimer.stop()
+    previewMode = false
     request = r
     target = null
     noticeReason = ""
@@ -119,6 +130,21 @@ Item {
     safetyTimer.restart()
   }
 
+  function openPreview() {
+    closeTimer.stop()
+    previewMode = true
+    request = { id: "0", pid: 0, timeout: 30, tree: [], command: "pacman -Syu" }
+    target = null
+    noticeReason = ""
+    secondsLeft = 30
+    phase = "scanning"
+    Hyprland.refreshMonitors()
+    Hyprland.refreshToplevels()
+    findTimer.restart()
+    previewTimer.restart()
+    safetyTimer.restart()
+  }
+
   // A result that needs no answer: show it briefly, without the keyboard.
   function finish(result) {
     phase = result
@@ -128,7 +154,9 @@ Item {
 
   function hide() {
     closeTimer.stop()
+    previewTimer.stop()
     safetyTimer.stop()
+    previewMode = false
     phase = ""
     request = null
     target = null
@@ -137,10 +165,11 @@ Item {
   function answer(allow) {
     if (!request || !interactive) return
     if (allow && phase !== "matched") return
+    if (previewMode) { hide(); return }
     answerFile.setText("id=" + request.id + "\nanswer=" + (allow ? 1 : 2) + "\n")
     // Deny while the camera runs: end sudo now, as Ctrl+C in the terminal does.
     // sudo runs with your real user id, so you may signal it.
-    if (!allow && phase === "scanning") Quickshell.execDetached(["kill", "-INT", String(request.pid)])
+    if (!allow && phase === "scanning") Quickshell.execDetached(["/usr/bin/kill", "-INT", String(request.pid)])
     hide()
   }
 
@@ -156,7 +185,8 @@ Item {
     var best = null
     for (var i = 0; i < list.length; i++) {
       var ipc = list[i].lastIpcObject
-      if (!ipc || request.tree.indexOf(Number(ipc.pid)) < 0) continue
+      if (!ipc) continue
+      if (!root.previewMode && request.tree.indexOf(Number(ipc.pid)) < 0) continue
       var ws = ipc.workspace || {}
       var c = {
         x: Number(ipc.at ? ipc.at[0] : 0) - Number(mipc.x || 0),
@@ -169,9 +199,17 @@ Item {
         onScreen: mon !== null && Number(ipc.monitor) === Number(mipc.id)
           && (Number(ws.id) === active || Number(ws.id) === special) && !ipc.hidden
       }
+      if (root.previewMode && !c.onScreen) continue
       if (!best || (c.onScreen && !best.onScreen) || (c.onScreen === best.onScreen && c.focus < best.focus)) best = c
     }
     return best
+  }
+
+  // Transitions preview from scanning -> matched so users see both states.
+  Timer {
+    id: previewTimer
+    interval: 1100
+    onTriggered: if (root.previewMode && root.phase === "scanning") root.phase = "matched"
   }
 
   Timer {
@@ -199,10 +237,10 @@ Item {
   Timer {
     interval: 1000
     repeat: true
-    running: root.interactive
+    running: root.interactive && !root.previewMode
     onTriggered: if (!aliveProc.running && root.request) {
       aliveProc.forId = root.request.id
-      aliveProc.command = ["test", "-d", "/proc/" + root.request.pid]
+      aliveProc.command = ["/usr/bin/test", "-d", "/proc/" + root.request.pid]
       aliveProc.running = true
     }
   }
