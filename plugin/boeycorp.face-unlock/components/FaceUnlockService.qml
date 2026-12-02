@@ -151,6 +151,7 @@ Item {
       svc.busy = false
       if (exitCode !== 0) svc.errorText = String(setErr.text || "").trim().slice(0, 200)
       svc.refresh()
+      if (svc.full) svc.runSelftest()
     }
   }
 
@@ -177,28 +178,28 @@ Item {
     path: svc.autoRefresh ? (svc.home + "/.config/face-unlock/config") : ""
     watchChanges: svc.autoRefresh
     printErrors: false
-    onFileChanged: { reload(); svc.refresh() }
+    onFileChanged: { reload(); svc.refresh(); if (svc.full) svc.runSelftest() }
   }
   FileView {
     id: stateFile
     path: svc.autoRefresh ? (svc.runtimeDir + "/face-unlock/state") : ""
     watchChanges: svc.autoRefresh
     printErrors: false
-    onFileChanged: { reload(); svc.refresh() }
+    onFileChanged: { reload(); svc.refresh(); if (svc.full) svc.runSelftest() }
   }
   FileView {
     id: unviewedFile
     path: svc.autoRefresh ? (svc.home + "/.local/state/face-unlock/unviewed-snapshots") : ""
     watchChanges: svc.autoRefresh
     printErrors: false
-    onFileChanged: { reload(); svc.refresh() }
+    onFileChanged: { reload(); svc.refresh(); if (svc.full) svc.runSelftest() }
   }
   FileView {
     id: failuresFile
     path: svc.autoRefresh ? (svc.runtimeDir + "/face-unlock/password-failures") : ""
     watchChanges: svc.autoRefresh
     printErrors: false
-    onFileChanged: { reload(); svc.refresh() }
+    onFileChanged: { reload(); svc.refresh(); if (svc.full) svc.runSelftest() }
   }
   // attention.py rewrites this every few seconds. Read it here instead of
   // running `face-unlock status` on each write.

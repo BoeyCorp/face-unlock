@@ -30,7 +30,7 @@ BarWidget {
     full: root.popupOpen
   }
 
-  onPopupOpenChanged: if (popupOpen) { faceService.refresh(); if (!faceService.selftest) faceService.runSelftest() }
+  onPopupOpenChanged: if (popupOpen) { faceService.errorText = ""; faceService.refresh(); faceService.runSelftest() }
 
   function statusLine() {
     if (faceService.lockdown) return strings.t("status.lockdown")
