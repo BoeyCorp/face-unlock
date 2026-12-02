@@ -4,15 +4,16 @@
   "name": "Face Unlock",
   "version": "2.0.0",
   "author": "BoeyCorp",
-  "description": "Face unlock status and settings, and the Allow banner for face sudo.",
+  "license": "MIT",
+  "description": "IR face unlock for Omarchy: lock screen status, unified settings panel, attention mode, and an Allow confirmation banner for sudo.",
   "kinds": [
     "bar-widget",
     "service"
   ],
   "keepLoaded": true,
   "entryPoints": {
-    "barWidget": "BarWidget.qml",
-    "service": "SudoPrompt.qml"
+    "barWidget": "plugin/boeycorp.face-unlock/BarWidget.qml",
+    "service": "plugin/boeycorp.face-unlock/SudoPrompt.qml"
   },
   "barWidget": {
     "displayName": "Face Unlock",

@@ -11,8 +11,8 @@ import "components"
 BarWidget {
   id: root
   moduleName: "boeycorp.face-unlock"
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
   property bool popupOpen: false
 
@@ -30,7 +30,7 @@ BarWidget {
     full: root.popupOpen
   }
 
-  onPopupOpenChanged: if (popupOpen) { faceService.refresh(); if (!faceService.selftest) faceService.runSelftest() }
+  onPopupOpenChanged: if (popupOpen) { faceService.errorText = ""; faceService.refresh(); faceService.runSelftest() }
 
   function statusLine() {
     if (faceService.lockdown) return strings.t("status.lockdown")

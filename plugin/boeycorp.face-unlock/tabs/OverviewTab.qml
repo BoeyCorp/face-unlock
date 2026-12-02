@@ -118,8 +118,17 @@ ColumnLayout {
     icon: "\u{F0026}"
     title: strings.t("card.alerts")
     titleColor: t.warning
-    visible: tab.fu.state === "setup" || tab.fu.state === "enroll"
+    visible: tab.fu.state === "missing" || tab.fu.state === "setup" || tab.fu.state === "enroll"
       || tab.fu.newSnapshots > 0 || tab.fu.lockscreenOutdated || tab.fu.errorText.length > 0
+    AlertRow {
+      visible: tab.fu.state === "missing"
+      icon: "\u{F01DA}"; tone: t.urgent
+      text: strings.t("alert.missing"); action: strings.t("action.install")
+      onActivated: {
+        tab.closeRequested()
+        tab.fu.runInTerminal("if [ -x \"$HOME/.config/omarchy/plugins/boeycorp.face-unlock/install.sh\" ]; then \"$HOME/.config/omarchy/plugins/boeycorp.face-unlock/install.sh\"; else echo \"Run ./install.sh from the face-unlock repository.\"; fi")
+      }
+    }
     AlertRow {
       visible: tab.fu.state === "setup"
       icon: "\u{F0026}"; tone: t.warning

@@ -30,6 +30,7 @@ install:
 	install -m 644 lockscreen/i18n/* $(DESTDIR)$(SHAREDIR)/lockscreen/i18n/
 	rm -rf $(DESTDIR)$(SHAREDIR)/plugin/boeycorp.face-unlock
 	cp -r plugin/boeycorp.face-unlock $(DESTDIR)$(SHAREDIR)/plugin/
+	sed 's|plugin/boeycorp\.face-unlock/||g' manifest.json > $(DESTDIR)$(SHAREDIR)/plugin/boeycorp.face-unlock/manifest.json
 	chmod -R u=rwX,go=rX $(DESTDIR)$(SHAREDIR)/plugin
 
 uninstall:
