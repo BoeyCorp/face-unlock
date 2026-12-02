@@ -39,7 +39,7 @@ ColumnLayout {
       current: String(tab.cfg[camChoice.key] || "")
       choices: tab.cameraOptions.map(function(o) { return { id: o.value, label: o.label } })
       accent: t.areaSystem
-      enabled: !tab.fu.busy
+      busy: tab.fu.busy
       onPicked: function(id) { tab.fu.setConfig(camChoice.key, id) }
     }
   }
