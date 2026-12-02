@@ -47,7 +47,7 @@ ColumnLayout {
       checked: row.checked
       busy: row.busy
       interactive: row.enabled
-      cursorRing: row.enabled
+      cursorRing: true
       trackHeight: 18
       cursorPad: Style.space(3)
       foreground: t.fg

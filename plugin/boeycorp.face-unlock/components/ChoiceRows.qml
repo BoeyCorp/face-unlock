@@ -25,10 +25,12 @@ ColumnLayout {
       readonly property bool selected: rows.current === modelData.id
 
       Layout.fillWidth: true
+      Layout.minimumHeight: 24
       spacing: 10
 
       PlainText {
         Layout.fillWidth: true
+        Layout.alignment: Qt.AlignVCenter
         text: String(item.modelData.label || "")
         color: item.selected ? t.fg : t.dim
         elide: Text.ElideRight
@@ -37,7 +39,9 @@ ColumnLayout {
       ToggleSwitch {
         checked: item.selected
         interactive: rows.enabled && !item.selected
-        cursorRing: rows.enabled && !item.selected
+        // Keep cursorRing constant so ToggleSwitch's implicit size never changes
+        // when selection flips (hover ring only draws while interactive).
+        cursorRing: true
         trackHeight: 18
         cursorPad: Style.space(3)
         foreground: t.fg
