@@ -120,7 +120,7 @@ function unlock() {
       ${cell(G.left, true)}${cell(G.face, true)}${cell(G.right, true)}
       ${cell("", null)}${cell(G.down, true)}${cell("", null)}</div>
     <div class="pose-list">
-      ${["centre", "left", "right", "up", "down"].map((p, i) => `<div><span style="color:${C.accent}">●</span><span>boeyadmin-${p}</span><span class="d">#${i} · 01 Dec</span></div>`).join("")}
+      ${["centre", "left", "right", "up", "down"].map((p, i) => `<div><span style="color:${C.accent}">●</span><span>user-${p}</span><span class="d">#${i} · 01 Dec</span></div>`).join("")}
     </div></div>`;
   const pos = (v) => ((v - 0.5) / 0.45) * 100;
   const slider = `<div class="slider"><div class="marker" style="left:${pos(0.6942)}%"></div><div class="marker-tag" style="left:${pos(0.6942)}%">0.6942</div></div>

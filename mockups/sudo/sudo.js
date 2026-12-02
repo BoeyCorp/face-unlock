@@ -9,7 +9,7 @@ const KEY = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-w
 
 const S = {
   scan: { ring: "scan", badge: "", text: "Looking for you…", allow: "off", t: 88 },
-  ok:   { ring: "ok", badge: CHECK, text: "Face recognized · Matias", allow: "focus", t: 62 },
+  ok:   { ring: "ok", badge: CHECK, text: "Face recognized · User", allow: "focus", t: 62 },
   bad:  { ring: "bad", badge: CROSS, text: "Face not recognized · 1 scan left", allow: "off", t: 40 },
   off:  { ring: "pw", badge: KEY, text: "Face for sudo off (lockdown)", allow: "hide", t: 0 },
 };
@@ -44,14 +44,14 @@ const CARD = {
 
 const TERM = `<div class="win-t">kitty — ~/</div>
   <span class="p">❯</span> <span class="c">sudo pacman -Syu</span><br>
-  <span class="d">[sudo] face check for matias…</span><br><span class="d">▌</span>`;
+  <span class="d">[sudo] face check for user…</span><br><span class="d">▌</span>`;
 const OTHER = `<div class="win-t">firefox</div><span class="d">github.com/BoeyCorp/face-unlock</span><br><br>
   <span class="d">████████████ ██████ ████████<br>██████ ██████████████ ████<br>████████ ███████</span>`;
 const TERM2 = `<div class="win-t">kitty — ~/</div><div>
   <span class="d">:: Synchronizing package databases…<br> core is up to date<br> extra is up to date<br>
   <span class="p">❯</span> git pull<br>Already up to date.</span><br>
   <span class="p">❯</span> <span class="c">sudo pacman -Syu</span><br>
-  <span class="d">[sudo] face check for matias…</span> <span class="d">▌</span></div>`;
+  <span class="d">[sudo] face check for user…</span> <span class="d">▌</span></div>`;
 const EDIT = `<div class="win-t">nvim — pam-gate</div><span class="d">1  #!/bin/bash<br>2  # face-unlock PAM gate<br>3  set -euo pipefail<br>4<br>5  ████████ ██████████<br>6  ██████ ████ ███████████</span>`;
 const LAYOUT3 = (lit) => `
     <div class="win" style="left:70px;top:50px;width:700px;height:240px">${OTHER}</div>

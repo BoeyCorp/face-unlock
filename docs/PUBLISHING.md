@@ -79,4 +79,4 @@ gh issue create \
 
 ### Expected automated baseline capabilities
 
-Because `face-unlock` includes an installer script (`install.sh`), interacts with `pacman`/`yay`, configures PAM (`sudo`), and ships a user systemd unit (`face-unlock-attention.service`), the marketplace's Automated Security Baseline will report informational review capabilities (`installer`, `package-manager`, `privilege`, `service-management`) with **zero blocking findings**. A marketplace maintainer reviews those documented capabilities before applying `approved-and-verified`.
+Because `face-unlock` includes an installer script (`install.sh`), interacts with `pacman`/`yay`, documents `git clone` of this repository, configures PAM (`sudo`), and ships a user systemd unit (`face-unlock-attention.service`), the marketplace's Automated Security Baseline will report informational review capabilities (`installer`, `package-manager`, `privilege`, `remote-build`, `service-management`) with **zero blocking findings**. A marketplace maintainer reviews those documented capabilities before applying `approved-and-verified`.
