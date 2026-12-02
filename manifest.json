@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "boeycorp.face-unlock",
   "name": "Face Unlock",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "author": "BoeyCorp",
   "license": "MIT",
   "description": "IR face unlock for Omarchy: lock screen status, unified settings panel, attention mode, and an Allow confirmation banner for sudo.",

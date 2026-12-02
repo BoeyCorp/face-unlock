@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="manifest.json"><img src="https://img.shields.io/badge/Omarchy_Plugin-v2.0.0-7aa2f7.svg" alt="Omarchy Plugin"></a>
+  <a href="manifest.json"><img src="https://img.shields.io/badge/Omarchy_Plugin-v2.0.1-7aa2f7.svg" alt="Omarchy Plugin"></a>
   <a href="docs/THREAT-MODEL.md"><img src="https://img.shields.io/badge/security-threat_model-e0af68.svg" alt="Threat Model"></a>
 </p>
 

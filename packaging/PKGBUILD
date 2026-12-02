@@ -1,7 +1,7 @@
 # Maintainer: BoeyCorp
 # Build from a local checkout: cd packaging && makepkg -si
 pkgname=face-unlock
-pkgver=2.0.0
+pkgver=2.0.1
 pkgrel=1
 pkgdesc="Face unlock for the Omarchy lock screen, built on Howdy"
 arch=('any')

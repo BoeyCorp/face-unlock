@@ -6,7 +6,7 @@
 # line by line, and every value is checked against a fixed type and range,
 # and a bad value must never turn a security rule off.
 
-FU_VERSION="2.0.0"
+FU_VERSION="2.0.1"
 
 # Default settings. Keep in sync with share/config.default.
 declare -gA FU_DEFAULTS=(
