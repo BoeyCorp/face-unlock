@@ -32,6 +32,12 @@ done
 
 if command -v face-unlock >/dev/null; then
   face-unlock attention off >/dev/null 2>&1 || true
+  # Remove the udev camera rule. Howdy goes back from /dev/v4l/by-id/face-unlock-ir to
+  # the rank 1 IR camera (ir_device).
+  if [[ -e /etc/udev/rules.d/70-face-unlock.rules ]]; then
+    face-unlock camera priority rgb clear >/dev/null || true
+    face-unlock camera priority ir clear >/dev/null || true
+  fi
   face-unlock lockscreen remove || true
   face-unlock pam disable || true
 fi
@@ -46,6 +52,12 @@ rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/face-unlock-attention.serv
 systemctl --user daemon-reload 2>/dev/null || true
 
 sudo make -s uninstall PREFIX="$PREFIX"
+if [[ -e /etc/udev/rules.d/70-face-unlock.rules ]]; then
+  sudo rm -f /etc/udev/rules.d/70-face-unlock.rules
+  sudo udevadm control --reload || true
+  echo "Removed the udev camera rule. If Howdy reads /dev/v4l/by-id/face-unlock-ir, set a camera:"
+  echo "  sudo howdy set device_path /dev/v4l/by-path/<your-ir-camera>"
+fi
 
 if (( PURGE )); then
   rm -rf "$HOME/.config/face-unlock" "$HOME/.local/state/face-unlock"

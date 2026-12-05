@@ -40,6 +40,9 @@ BAR_PLUGIN_ID="boeycorp.face-unlock"
 SHELL_JSON="$HOME/.config/omarchy/shell.json"
 PAM_DIR="${FU_PAM_DIR:-/etc/pam.d}"
 MODEL_PINS="/etc/face-unlock/models.sha256"
+UDEV_RULES="${FU_UDEV_RULES:-/etc/udev/rules.d/70-face-unlock.rules}"
+# The by-path names of the IR cameras that `enroll` used, one per line.
+ENROLLED_CAMS="$STATE_DIR/enrolled-cameras"
 HOWDY_MODEL_DIRS=(/usr/share/howdy/models /usr/lib/security/howdy/models /etc/howdy/models)
 
 fu_load_config "$CONFIG_FILE"
@@ -148,18 +151,8 @@ system_json() {
   sudo_face_on && sudo_face=true
   python3 -c 'import cv2' 2>/dev/null && opencv=true
   command -v howdy >/dev/null && howdy=true
-  local cams="[]" path card
-  if [[ -d /dev/v4l/by-path ]]; then
-    cams=$(for path in /dev/v4l/by-path/*; do
-      [[ $path == *usbv2* ]] && continue
-      card=$(v4l2-ctl -d "$path" --info 2>/dev/null | sed -n 's/^[[:space:]]*Card type[[:space:]]*:[[:space:]]*//p' | head -n1 || true)
-      local fmt
-      fmt=$(v4l2-ctl -d "$path" --list-formats 2>/dev/null | sed -n "s/.*\]: '\([A-Z0-9]*\)'.*/\1/p" | head -n1 || true)
-      [[ -n $fmt ]] || continue
-      jq -n --arg path "$path" --arg dev "$(readlink -f "$path")" --arg card "$card" --arg fmt "$fmt" \
-        '{path:$path, device:$dev, card:$card, format:$fmt}'
-    done | jq -s .)
-  fi
+  local cams
+  cams=$(camera_json)
   local snaps="[]"
   if [[ -d $SNAP_DIR ]]; then
     snaps=$(find "$SNAP_DIR" -maxdepth 1 -type f -name 'attempt-*.jpg' -printf '%T@\t%p\n' 2>/dev/null \
@@ -286,7 +279,8 @@ cmd_lock() {
 
 # take_snapshot: exit 0 only when a capture starts.
 take_snapshot() {
-  local dev=${FU_CONFIG[rgb_device]} file
+  local dev file
+  dev=$(fu_camera rgb)
   [[ -e $dev ]] || return 1
   command -v ffmpeg >/dev/null || return 1
   install -d -m 700 -- "$SNAP_DIR"
@@ -367,11 +361,14 @@ cmd_config() {
       if [[ $key == attention ]]; then attention_sync "$value"; fi
       config_write "$key" "$value"
       say "$key = $value"
+      # A priority list only takes effect through the udev rule.
+      if [[ $key == *_priority ]]; then camera_sync; fi
       ;;
     reset)
       install -d -m 700 -- "$CONFIG_DIR"
       install -m 600 -- "$SHAREDIR/config.default" "$CONFIG_FILE"
       attention_sync false
+      if [[ -e $UDEV_RULES ]]; then fu_load_config "$CONFIG_FILE"; camera_sync; fi
       say "Config reset to defaults."
       ;;
     *) die "usage: face-unlock config [list|get <key>|set <key> <value>|reset|path]" ;;
@@ -459,10 +456,50 @@ find_yunet() {
   return 1
 }
 
+ENROLL_RESTORE=""
+# Put the Howdy device_path back after `enroll --camera`.
+enroll_restore() {
+  [[ -n $ENROLL_RESTORE ]] || return 0
+  if ! sudo howdy set device_path "$ENROLL_RESTORE" >/dev/null 2>&1; then
+    printf 'face-unlock: restore the camera by hand: sudo howdy set device_path %s\n' "$ENROLL_RESTORE" >&2
+  fi
+  ENROLL_RESTORE=""
+}
+
+# enroll_record <by-path>: remember that this camera has face models.
+enroll_record() {
+  local tmp
+  [[ -n $1 ]] || return 0
+  install -d -m 700 -- "$STATE_DIR"
+  tmp=$(mktemp -- "$ENROLLED_CAMS.XXXXXX")
+  { if [[ -f $ENROLLED_CAMS ]]; then grep -vxF -- "$1" "$ENROLLED_CAMS" || true; fi
+    printf '%s\n' "$1"; } >"$tmp"
+  mv -fT -- "$tmp" "$ENROLLED_CAMS"
+}
+
 cmd_enroll() {
   command -v howdy >/dev/null || die "howdy is not installed: yay -S howdy-next"
-  local guide=1
-  [[ ${1:-} == --no-guide ]] && guide=0
+  local usage="usage: face-unlock enroll [--no-guide] [--camera <path>]"
+  local guide=1 camera=""
+  while (( $# > 0 )); do
+    case $1 in
+      --no-guide) guide=0; shift ;;
+      --camera) (( $# >= 2 )) || die "$usage"; camera=$2; shift 2 ;;
+      *) die "$usage" ;;
+    esac
+  done
+  # Models from one camera can match badly on another (other sensor, angle
+  # or IR light). --camera captures on that camera, and tags the labels.
+  local device tag=""
+  if [[ -n $camera ]]; then
+    camera=$(camera_name "$camera")
+    fu_bypath_ok "$camera" && [[ -e $camera ]] || die "no such camera: $camera (see: face-unlock camera list)"
+    [[ $(camera_kind "$(camera_formats "$camera")") == ir ]] || die "$camera is not an IR camera"
+    device=$camera
+    tag=$(printf '%s' "$camera" | sha256sum | cut -c1-4)
+  else
+    device=$(fu_camera ir)
+  fi
   local model=""
   if (( guide )); then
     if ! python3 -c 'import cv2' 2>/dev/null || ! model=$(find_yunet); then
@@ -480,6 +517,17 @@ cmd_enroll() {
   )
   # Ask for the password now, not while you hold the first pose.
   sudo -v || die "sudo failed"
+  if [[ -n $camera ]]; then
+    # howdy add has no device option: point device_path at this camera for
+    # the enrollment, and put the old value back on exit.
+    ENROLL_RESTORE=$(howdy_device_path)
+    [[ -n $ENROLL_RESTORE ]] || die "could not read the Howdy device_path"
+    trap enroll_restore EXIT
+    trap 'exit 130' INT TERM
+    local out
+    out=$(sudo howdy set device_path "$camera" 2>&1 </dev/null) || die "could not point Howdy at $camera: ${out:-no output}"
+    say "Camera: $camera"
+  fi
   say "Enrollment captures 5 head poses. Hold each pose until Howdy finishes."
   say "Remove nothing you normally wear. Run it again later with glasses if you need to."
   local pose baseline="" left_yaw=""
@@ -489,7 +537,7 @@ cmd_enroll() {
     if (( guide )); then
       local out right_needs=""
       [[ $pose == right ]] && right_needs=$left_yaw
-      if ! out=$(python3 -I "$LIBDIR/posecheck.py" --device "${FU_CONFIG[ir_device]}" \
+      if ! out=$(python3 -I "$LIBDIR/posecheck.py" --device "$device" \
                   --model "$model" --pose "$pose" ${baseline:+--baseline "$baseline"} \
                   ${right_needs:+--opposite-of "$right_needs"}); then
         # The guide is a help, not a gate: fall back to a manual prompt.
@@ -503,13 +551,27 @@ cmd_enroll() {
     else
       read -r -p "Press Enter when ready. " _
     fi
-    sudo howdy add -U "$USER_NAME" -y "$USER_NAME-$pose" </dev/null \
+    local label="$USER_NAME-$pose"
+    [[ -n $tag ]] && label="$label-$tag"
+    sudo howdy add -U "$USER_NAME" -y "$label" </dev/null \
       || die "howdy add failed for pose '$pose'"
   done
+  enroll_restore
   install -d -m 700 -- "$STATE_DIR"
   date -Is >"$STATE_DIR/enrolled"
+  enroll_record "$(camera_bypath "$device")"
   say ""
-  say "Enrollment done. Test it with: sudo howdy test"
+  say "Enrollment done. Test it with: face-unlock camera test${camera:+ $camera}"
+  local p missing=() have
+  have=$(enrolled_cameras)
+  while IFS= read -r p; do
+    grep -qxF -- "$p" <<<"$have" || missing+=("$p")
+  done < <(fu_priority_list ir)
+  if (( ${#missing[@]} > 0 )); then
+    say ""
+    say "Ranked IR cameras without enrollment:"
+    for p in "${missing[@]}"; do say "  face-unlock enroll --camera $p"; done
+  fi
 }
 
 # ---------------------------------------------------------------- models
@@ -753,6 +815,52 @@ cmd_lockscreen() {
 
 # ---------------------------------------------------------------- selftest
 
+# camera_checks: the priority checks of `selftest`. Uses `check` from there.
+camera_checks() {
+  local kind link p n total rank present have
+  local -a missing
+  have=$(enrolled_cameras)
+  for kind in ir rgb; do
+    [[ ${FU_CONFIG[${kind}_priority]} != none ]] || continue
+    link="$FU_LINK_DIR/face-unlock-$kind"
+    total=0 rank=0 present=0 missing=()
+    while IFS= read -r p; do
+      total=$((total + 1))
+      [[ -e $p ]] && present=$((present + 1))
+      if (( rank == 0 )) && [[ -e $link && -e $p && $(readlink -f -- "$link") == "$(readlink -f -- "$p")" ]]; then
+        rank=$total
+      fi
+      if [[ $kind == ir ]] && ! grep -qxF -- "$p" <<<"$have"; then missing+=("$p"); fi
+    done < <(fu_priority_list "$kind")
+    if (( rank > 0 )); then
+      check PASS "${kind^^} priority" "rank $rank of $total in use: $link"
+    elif (( present > 0 )); then
+      check FAIL "camera rule" "$link is missing, but a ranked camera is connected: face-unlock camera sync"
+    else
+      check WARN "${kind^^} priority" "no ranked ${kind^^} camera is connected"
+    fi
+    if (( ${#missing[@]} > 0 && total > 1 )); then
+      for n in "${missing[@]}"; do check WARN "enrollment" "no models from $n: face-unlock enroll --camera $n"; done
+    fi
+  done
+  if [[ ${FU_CONFIG[ir_priority]} != none || ${FU_CONFIG[rgb_priority]} != none ]]; then
+    if cmp -s -- <(fu_udev_rules) "$UDEV_RULES"; then
+      check PASS "camera rule" "$UDEV_RULES"
+    else
+      check FAIL "camera rule" "does not match the config: face-unlock camera sync"
+    fi
+  elif [[ -e $UDEV_RULES ]]; then
+    check WARN "camera rule" "left over without a priority list: face-unlock camera sync"
+  fi
+  if [[ ${FU_CONFIG[ir_priority]} != none ]] && sudo -n true 2>/dev/null; then
+    local cur
+    cur=$(howdy_device_path)
+    [[ $cur == "$FU_LINK_DIR/face-unlock-ir" ]] && check PASS "Howdy camera" "device_path = $cur" \
+      || check FAIL "Howdy camera" "device_path is ${cur:-unknown}, not the IR link: face-unlock camera sync"
+  fi
+}
+
+
 cmd_selftest() {
   local json=0 fails=0 warns=0
   [[ ${1:-} == --json ]] && json=1
@@ -783,18 +891,22 @@ cmd_selftest() {
   fi
   enrolled && check PASS "enrolled" "$USER_NAME" || check FAIL "enrolled" "run: face-unlock enroll"
 
-  local ir=${FU_CONFIG[ir_device]}
+  local ir rgb
+  ir=$(fu_camera ir)
+  rgb=$(fu_camera rgb)
   if [[ -e $ir ]]; then
-    if command -v v4l2-ctl >/dev/null && v4l2-ctl -d "$ir" --list-formats 2>/dev/null | grep -q GREY; then
+    if command -v v4l2-ctl >/dev/null && [[ $(camera_kind "$(camera_formats "$ir")") == ir ]]; then
       check PASS "IR camera" "$ir -> $(readlink -f "$ir") (GREY)"
     else
       check WARN "IR camera" "$ir exists, but no GREY format seen"
     fi
+  elif [[ ${FU_CONFIG[ir_priority]} != none ]]; then
+    check FAIL "IR camera" "no ranked IR camera is connected (face-unlock camera list)"
   else
-    check FAIL "IR camera" "$ir not found (face-unlock config set ir_device ...)"
+    check FAIL "IR camera" "$ir not found (face-unlock camera priority ir <path>)"
   fi
-  [[ -e ${FU_CONFIG[rgb_device]} ]] && check PASS "RGB camera" "${FU_CONFIG[rgb_device]}" \
-    || check WARN "RGB camera" "not found (snapshots off)"
+  [[ -e $rgb ]] && check PASS "RGB camera" "$rgb" || check WARN "RGB camera" "not found (snapshots off)"
+  camera_checks
   if ir_emitter_ok; then
     check PASS "IR emitter" "service enabled"
   elif systemctl is-failed --quiet linux-enable-ir-emitter.service 2>/dev/null; then
@@ -870,7 +982,7 @@ cmd_selftest() {
 
 # ---------------------------------------------------------------- profiles, sensitivity, tests
 
-HOWDY_CONFIG=/etc/howdy/config.ini
+HOWDY_CONFIG=${FU_HOWDY_CONFIG:-/etc/howdy/config.ini}
 PROFILE_CACHE="$STATE_DIR/profiles.json"
 
 # Howdy lists models only as root. `profiles list` refreshes a cache that the
@@ -894,7 +1006,7 @@ cmd_profiles() {
           printf "%s\t%s\t%s\n", id, date, label
         }' | jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {id: (.[0] | tonumber), date: .[1], label: .[2]})' >"$tmp"
       mv -fT -- "$tmp" "$PROFILE_CACHE"
-      if [[ $(jq length "$PROFILE_CACHE") == 0 ]]; then rm -f -- "$STATE_DIR/enrolled"; else date -Is >"$STATE_DIR/enrolled"; fi
+      if [[ $(jq length "$PROFILE_CACHE") == 0 ]]; then rm -f -- "$STATE_DIR/enrolled" "$ENROLLED_CAMS"; else date -Is >"$STATE_DIR/enrolled"; fi
       if [[ ${2:-} == --json ]]; then cat "$PROFILE_CACHE"; else sudo howdy list -U "$USER_NAME" </dev/null || true; fi
       ;;
     cached) [[ -f $PROFILE_CACHE ]] && cat "$PROFILE_CACHE" || echo "[]" ;;
@@ -936,9 +1048,255 @@ cmd_sound() {
   pw-play "$file" 2>/dev/null || paplay "$file"
 }
 
+# ---------------------------------------------------------------- cameras
+# Howdy reads one device_path. With a priority list, a udev rule gives the
+# link /dev/v4l/by-id/face-unlock-ir to the present IR camera with the highest rank, and
+# Howdy reads that link. The lock screen runs PAM as the user, so nothing can
+# pick a camera at scan time: udev picks it when a camera comes or goes.
+
+CAMERA_USAGE="usage: face-unlock camera [list [--json] | test [<path>] | priority [ir|rgb] [clear | <path>...] | sync]"
+
+# camera_formats <path>: the pixel formats of a camera, comma-separated.
+camera_formats() {
+  { v4l2-ctl -d "$1" --list-formats 2>/dev/null || true; } \
+    | sed -n "s/.*\]: '\([A-Za-z0-9 ]*\)'.*/\1/p" | tr -d ' ' | paste -sd, -
+}
+
+# camera_kind <formats>: ir, rgb or other. A camera with GREY is IR, also
+# when it gives YUYV too.
+camera_kind() {
+  case ",$1," in
+    *,GREY,*|*,Y8,*|*,Y16,*) echo ir ;;
+    *,MJPG,*|*,YUYV,*) echo rgb ;;
+    *) echo other ;;
+  esac
+}
+
+# camera_name <path-or-name>: a full by-path name. Accepts the short name
+# that `camera list` shows.
+camera_name() {
+  if [[ $1 == /* ]]; then printf '%s\n' "$1"; else printf '/dev/v4l/by-path/%s\n' "$1"; fi
+}
+
+# camera_bypath <device>: the by-path name of a device or link, or nothing.
+camera_bypath() {
+  local real p
+  real=$(readlink -f -- "$1" 2>/dev/null) || return 0
+  for p in /dev/v4l/by-path/*; do
+    if [[ $p != *usbv2* && $(readlink -f -- "$p") == "$real" ]]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# enrolled_cameras: the by-path names with face models, one per line. Before
+# `enroll` kept this record, the only camera was ir_device: use it then.
+enrolled_cameras() {
+  if [[ -f $ENROLLED_CAMS ]]; then
+    grep -E '^/dev/' -- "$ENROLLED_CAMS" || true
+  elif enrolled; then
+    printf '%s\n' "${FU_CONFIG[ir_device]}"
+  fi
+}
+
+# enrolled_seed: save the guess of enrolled_cameras before the first change
+# of the camera order. Without the record, the guess follows ir_device, and
+# the order changes ir_device. Howdy captured with its device_path, so prefer
+# that camera.
+enrolled_seed() {
+  [[ ! -f $ENROLLED_CAMS ]] && enrolled || return 0
+  local cam
+  cam=$(camera_bypath "$(howdy_device_path)")
+  [[ -n $cam ]] || cam=${FU_CONFIG[ir_device]}
+  enroll_record "$cam"
+}
+
+# camera_scan: a JSON array of the cameras that are present now.
+camera_scan() {
+  local path card fmts
+  if [[ ! -d /dev/v4l/by-path ]] || ! command -v v4l2-ctl >/dev/null; then
+    echo "[]"
+    return
+  fi
+  for path in /dev/v4l/by-path/*; do
+    [[ -e $path && $path != *usbv2* ]] || continue
+    fmts=$(camera_formats "$path")
+    # Metadata nodes (video-index1) give no formats.
+    [[ -n $fmts ]] || continue
+    card=$(v4l2-ctl -d "$path" --info 2>/dev/null | sed -n 's/^[[:space:]]*Card type[[:space:]]*:[[:space:]]*//p' | head -n1 || true)
+    jq -n --arg path "$path" --arg dev "$(readlink -f -- "$path")" --arg card "$card" \
+      --arg fmts "$fmts" --arg kind "$(camera_kind "$fmts")" \
+      '{path:$path, device:$dev, card:$card, format:($fmts | split(",")[0]), formats:($fmts | split(",")),
+        kind:$kind, present:true}'
+  done | jq -s .
+}
+
+# camera_json: the cameras with their ranks, the active flag and the enrolled
+# flag. A ranked camera that is not connected shows with present:false.
+camera_json() {
+  local ir_active rgb_active enrolled
+  ir_active=$(readlink -f -- "$(fu_camera ir)" 2>/dev/null || true)
+  rgb_active=$(readlink -f -- "$(fu_camera rgb)" 2>/dev/null || true)
+  enrolled=$(enrolled_cameras | jq -R . | jq -s .)
+  camera_scan | jq --arg ir "${FU_CONFIG[ir_priority]}" --arg rgb "${FU_CONFIG[rgb_priority]}" \
+    --arg irActive "$ir_active" --arg rgbActive "$rgb_active" --argjson enrolled "$enrolled" '
+    def ranks($s): if $s == "none" then [] else ($s | split(",")) end;
+    def rank($l; $p): ($l | map(. == $p) | index(true)) as $i | if $i == null then 0 else $i + 1 end;
+    def absent($kind): {path: ., device: "", card: "", format: "", formats: [], kind: $kind, present: false};
+    ranks($ir) as $irl | ranks($rgb) as $rgbl | map(.path) as $seen
+    | . + [ ($irl[] | select(. as $p | $seen | index([$p]) | not) | absent("ir")),
+            ($rgbl[] | select(. as $p | $seen | index([$p]) | not) | absent("rgb")) ]
+    | map(. as $c | . + {
+        irRank: rank($irl; $c.path), rgbRank: rank($rgbl; $c.path),
+        active: (if $c.present and $c.device == $irActive then "ir"
+                 elif $c.present and $c.device == $rgbActive then "rgb" else "" end),
+        enrolled: ($enrolled | index([$c.path]) != null)
+      })'
+}
+
+camera_list() {
+  local json
+  json=$(camera_json)
+  if [[ ${1:-} == --json ]]; then printf '%s\n' "$json"; return; fi
+  local kind rank active enr name
+  printf '%-5s %-4s %-6s %-8s %s\n' KIND RANK ACTIVE ENROLLED CAMERA
+  # \x1f keeps empty fields: IFS with a tab would merge them.
+  jq -r '
+    map(. + {rank: (if .kind == "ir" then .irRank elif .kind == "rgb" then .rgbRank else 0 end)})
+    | sort_by(.kind, (if .rank == 0 then 99 else .rank end), .path) | .[]
+    | [.kind, (if .rank == 0 then "-" else (.rank | tostring) end),
+       (if .active != "" then "yes" else "-" end),
+       (if .kind != "ir" then "-" elif .enrolled then "yes" else "no" end),
+       (.path | sub("^/dev/v4l/by-path/"; "")) + (if .present then "  (" + .card + ")" else "  (not connected)" end)]
+    | join("\u001f")' <<<"$json" \
+  | while IFS=$'\x1f' read -r kind rank active enr name; do
+      printf '%-5s %-4s %-6s %-8s %s\n' "$kind" "$rank" "$active" "$enr" "$name"
+    done
+}
+
+# camera_priority [ir|rgb] [clear | <path>...]: show or set the rank order.
+camera_priority() {
+  local kind=${1:-}
+  if [[ -z $kind ]]; then
+    local k list
+    for k in ir rgb; do
+      list=$(fu_priority_list "$k" | paste -sd' ' -)
+      printf '%-4s %s\n' "$k" "${list:-none}"
+    done
+    return
+  fi
+  [[ $kind == ir || $kind == rgb ]] || die "$CAMERA_USAGE"
+  shift
+  if (( $# == 0 )); then
+    local n=0 p
+    while IFS= read -r p; do
+      n=$((n + 1))
+      printf '%d. %s%s\n' "$n" "$p" "$([[ -e $p ]] || echo "  (not connected)")"
+    done < <(fu_priority_list "$kind")
+    (( n > 0 )) || echo none
+    return
+  fi
+  local value=none p found
+  local -a paths=()
+  if [[ $1 == clear ]]; then
+    (( $# == 1 )) || die "$CAMERA_USAGE"
+  else
+    for p in "$@"; do
+      p=$(camera_name "$p")
+      fu_bypath_ok "$p" || die "not a stable camera name: $p (see: face-unlock camera list)"
+      if [[ -e $p ]]; then
+        found=$(camera_kind "$(camera_formats "$p")")
+        [[ $found == "$kind" ]] || die "$p is not an ${kind^^} camera (it is: $found)"
+      else
+        say "Note: $p is not connected. It takes its rank when you plug it in."
+      fi
+      paths+=("$p")
+    done
+    value=$(IFS=,; printf '%s' "${paths[*]}")
+    fu_validate "${kind}_priority" "$value" || die "bad list: at most 4 cameras, each one time only"
+  fi
+  sudo -v || die "sudo failed: the camera priority needs root to write $UDEV_RULES"
+  enrolled_seed
+  config_write "${kind}_priority" "$value"
+  # Keep <kind>_device on rank 1, for tools that read only that key.
+  if (( ${#paths[@]} > 0 )); then config_write "${kind}_device" "${paths[0]}"; fi
+  camera_sync
+  say "${kind^^} camera priority:"
+  camera_priority "$kind"
+}
+
+udev_reload() {
+  sudo udevadm control --reload || die "udevadm control --reload failed"
+  sudo udevadm trigger --subsystem-match=video4linux --action=change || true
+  udevadm settle --timeout=5 2>/dev/null || true
+}
+
+# howdy_device_path: the device_path in the Howdy config, or nothing without sudo.
+howdy_device_path() {
+  sudo -n sed -n 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*//p' "$HOWDY_CONFIG" 2>/dev/null </dev/null \
+    | head -n1 || true
+}
+
+# howdy_device_sync: with an IR priority list, Howdy reads the IR link. When
+# the list is cleared, Howdy goes back to ir_device. A device_path that the
+# user set by hand, without a list, stays as it is.
+howdy_device_sync() {
+  command -v howdy >/dev/null || return 0
+  local link="$FU_LINK_DIR/face-unlock-ir" cur want
+  cur=$(howdy_device_path)
+  if [[ ${FU_CONFIG[ir_priority]} != none ]]; then
+    want=$link
+  elif [[ $cur == "$link" ]]; then
+    want=${FU_CONFIG[ir_device]}
+  else
+    return 0
+  fi
+  [[ $cur == "$want" ]] && return 0
+  local out
+  out=$(sudo howdy set device_path "$want" 2>&1 </dev/null) \
+    || die "could not set the Howdy device_path to $want: ${out:-no output}"
+  say "Howdy device_path = $want"
+}
+
+# camera_sync: write the udev rule from the priority lists and point Howdy at
+# the IR link. Without lists, remove the rule. Needs sudo.
+camera_sync() {
+  sudo -v || die "sudo failed: the camera priority needs root to write $UDEV_RULES"
+  if [[ ${FU_CONFIG[ir_priority]} != none || ${FU_CONFIG[rgb_priority]} != none ]]; then
+    local tmp
+    tmp=$(mktemp)
+    fu_udev_rules >"$tmp"
+    if ! cmp -s -- "$tmp" "$UDEV_RULES"; then
+      install_root_file "$tmp" "$UDEV_RULES" || { rm -f -- "$tmp"; die "could not write $UDEV_RULES"; }
+      udev_reload
+    fi
+    rm -f -- "$tmp"
+  elif [[ -e $UDEV_RULES ]]; then
+    sudo rm -f -- "$UDEV_RULES" || die "could not remove $UDEV_RULES"
+    udev_reload
+  fi
+  howdy_device_sync
+}
+
 cmd_camera() {
-  [[ ${1:-test} == test ]] || die "usage: face-unlock camera test"
-  sudo howdy test
+  case ${1:-list} in
+    list) camera_list "${2:-}" ;;
+    test)
+      if [[ -n ${2:-} ]]; then
+        local dev
+        dev=$(camera_name "$2")
+        fu_bypath_ok "$dev" && [[ -e $dev ]] || die "no such camera: $dev (see: face-unlock camera list)"
+        sudo howdy test --device "$dev"
+      else
+        sudo howdy test
+      fi
+      ;;
+    priority) shift; camera_priority "$@" ;;
+    sync) camera_sync; say "The camera rule matches the config." ;;
+    *) die "$CAMERA_USAGE" ;;
+  esac
 }
 
 cmd_preview() {
@@ -1009,7 +1367,7 @@ Usage: face-unlock <command> [args]
   status [--json [--full]]  Show the current state
   settings                  Open the bar panel on the Unlock tab
   selftest [--json]         Check every part and print PASS/WARN/FAIL
-  enroll [--no-guide]       Enroll 5 head poses with a pose guide
+  enroll [--no-guide] [--camera <path>]  Enroll 5 head poses with a pose guide
   lock [--panic]            Lock. --panic: password only until the next unlock
   config [list|get|set|reset|path]
   attention [on|off|toggle|status]   Lock when you leave (off by default)
@@ -1020,7 +1378,10 @@ Usage: face-unlock <command> [args]
   profiles [list|remove <id>]  List or remove enrolled face models
   sensitivity [strict|balanced|lenient|<n>]  Howdy sface_threshold (higher is stricter)
   sound test match|reject   Play a sound
-  camera test               Open the IR camera with face tracking (sudo howdy test)
+  camera list [--json]      List the cameras, their ranks and the camera in use
+  camera test [<path>]      Open the IR camera with face tracking (sudo howdy test)
+  camera priority [ir|rgb] [clear | <path>...]  Show or set the camera order (needs sudo)
+  camera sync               Write the udev camera rule again from the config
   preview [state|sudo]      Preview a lock screen face state or the sudo banner
   lockout [status|clear]    Show or clear a face lockout
   probe                     Used by the lock screen

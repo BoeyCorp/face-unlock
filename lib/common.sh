@@ -26,6 +26,8 @@ declare -gA FU_DEFAULTS=(
   [sudo_confirm_seconds]=30
   [ir_device]=/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0
   [rgb_device]=/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0
+  [ir_priority]=none
+  [rgb_priority]=none
 )
 
 # type:min:max for each key. "bool" and "path" take no range.
@@ -46,7 +48,14 @@ declare -gA FU_TYPES=(
   [sudo_confirm_seconds]=int:10:120
   [ir_device]=path
   [rgb_device]=path
+  [ir_priority]=pathlist:1:4
+  [rgb_priority]=pathlist:1:4
 )
+
+# Directory of the udev priority links (face-unlock-ir, face-unlock-rgb).
+# howdy-next accepts only /dev/video*, /dev/v4l/by-path/* or /dev/v4l/by-id/*
+# as device_path, so the links live in by-id. Tests change it.
+FU_LINK_DIR=${FU_LINK_DIR:-/dev/v4l/by-id}
 
 declare -gA FU_CONFIG=()
 
@@ -69,8 +78,73 @@ fu_validate() {
       (( 10#$value >= min && 10#$value <= max ))
       ;;
     path) [[ $value =~ ^/dev/[A-Za-z0-9._:/-]+$ && $value != *..* ]] ;;
+    pathlist)
+      # "none", or 1 to max stable by-path names, comma-separated, no repeats.
+      [[ $value == none ]] && return 0
+      [[ $value != ,* && $value != *, && $value != *,,* ]] || return 1
+      local -a items
+      local item
+      local -A seen=()
+      IFS=, read -ra items <<<"$value"
+      (( ${#items[@]} >= min && ${#items[@]} <= max )) || return 1
+      for item in "${items[@]}"; do
+        fu_bypath_ok "$item" || return 1
+        [[ -z ${seen[$item]:-} ]] || return 1
+        seen[$item]=1
+      done
+      ;;
     *) return 1 ;;
   esac
+}
+
+# fu_bypath_ok <path>: exit 0 for a stable /dev/v4l/by-path/<ID_PATH>-video-index<N>
+# name. The udev rule matches on ID_PATH, so the name must not hold udev glob
+# characters. The usbv2 names use a different udev key: refuse them.
+fu_bypath_ok() {
+  [[ $1 =~ ^/dev/v4l/by-path/[A-Za-z0-9._:-]+-video-index[0-9]{1,2}$ && $1 != *..* && $1 != *usbv2* ]]
+}
+
+# fu_priority_list <ir|rgb>: print the ranked cameras, one per line, rank 1 first.
+fu_priority_list() {
+  local list=${FU_CONFIG[${1}_priority]:-none}
+  [[ $list == none ]] && return 0
+  tr ',' '\n' <<<"$list"
+}
+
+# fu_camera <ir|rgb>: print the device to open. With a priority list, use the
+# udev link (the highest-ranked camera that is present), else the first ranked
+# camera that is present. Without a list, use <kind>_device.
+fu_camera() {
+  local kind=$1 p
+  if [[ ${FU_CONFIG[${kind}_priority]:-none} != none ]]; then
+    if [[ -e $FU_LINK_DIR/face-unlock-$kind ]]; then
+      printf '%s\n' "$FU_LINK_DIR/face-unlock-$kind"
+      return
+    fi
+    while IFS= read -r p; do
+      [[ -e $p ]] && { printf '%s\n' "$p"; return; }
+    done < <(fu_priority_list "$kind")
+  fi
+  printf '%s\n' "${FU_CONFIG[${kind}_device]}"
+}
+
+# fu_udev_rules: print the udev rules for the priority lists. Each ranked
+# camera claims the same link. udev gives the link to the present camera with
+# the highest link_priority, and moves it when that camera goes away.
+fu_udev_rules() {
+  local kind p name prio
+  printf '%s\n' "# Written by face-unlock (face-unlock camera priority). Do not edit:" \
+    "# run 'face-unlock camera priority' to change the order."
+  for kind in ir rgb; do
+    prio=100
+    while IFS= read -r p; do
+      name=${p#/dev/v4l/by-path/}
+      [[ $name =~ ^(.+)-video-index([0-9]{1,2})$ ]] || continue
+      printf 'SUBSYSTEM=="video4linux", ENV{ID_PATH}=="%s", ATTR{index}=="%s", SYMLINK+="v4l/by-id/face-unlock-%s", OPTIONS+="link_priority=%d"\n' \
+        "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$kind" "$prio"
+      prio=$((prio - 10))
+    done < <(fu_priority_list "$kind")
+  done
 }
 
 # fu_load_config <config-file>: fill FU_CONFIG with defaults, then with valid

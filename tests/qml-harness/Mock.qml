@@ -6,8 +6,14 @@ QtObject {
     sensitivity: "0.6942", upstreamHash: "fb3ed11b8726334a", builtFrom: "fb3ed11b8726334a", lockscreenMatches: true,
     modelsPinned: false, updateHook: true, irEmitter: true, sudoFace: false, opencv: true, howdy: true,
     cameras: [
-      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0", device: "/dev/video2", card: "Surface Camera Front: IR", format: "GREY" },
-      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0", device: "/dev/video0", card: "Surface Camera Front: RGB", format: "MJPG" }
+      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0", device: "/dev/video2", card: "Surface Camera Front: IR", format: "GREY",
+        kind: "ir", present: true, irRank: 2, rgbRank: 0, active: "", enrolled: true },
+      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:6.2:1.2-video-index0", device: "/dev/video6", card: "Lenovo 510 Camera: IR", format: "GREY",
+        kind: "ir", present: true, irRank: 1, rgbRank: 0, active: "ir", enrolled: false },
+      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0", device: "/dev/video0", card: "Surface Camera Front: RGB", format: "MJPG",
+        kind: "rgb", present: true, irRank: 0, rgbRank: 0, active: "rgb", enrolled: false },
+      { path: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:6.2:1.0-video-index0", device: "/dev/video4", card: "Lenovo 510 Camera: RGB", format: "MJPG",
+        kind: "rgb", present: true, irRank: 0, rgbRank: 0, active: "", enrolled: false }
     ],
     recentSnapshots: [], snapshotCount: 0,
     profiles: [
@@ -22,7 +28,9 @@ QtObject {
     snapshots: false, snapshot_after: 3, snapshot_retention_days: 30, attention: false, attention_away_seconds: 60,
     attention_interval_seconds: 5, attention_on_battery: false,
     ir_device: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0",
-    rgb_device: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0"
+    rgb_device: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0",
+    ir_priority: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:6.2:1.2-video-index0,/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0",
+    rgb_priority: "none"
   })
   readonly property var normal: ({ enabled: true, pam: true, enrolled: true, lockscreen: true, lockscreenMatches: true, lockdown: false,
     lockoutSeconds: 0, failures: 0, newSnapshots: 0, attention: false, attentionRunning: false, present: null,

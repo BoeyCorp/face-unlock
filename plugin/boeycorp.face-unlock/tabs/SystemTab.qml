@@ -17,40 +17,42 @@ ColumnLayout {
   readonly property var sys: fu.system
   function baseName(path) { var s = String(path || ""); return s.substring(s.lastIndexOf("/") + 1) }
 
-  readonly property var cameraOptions: {
-    var cams = sys.cameras || []
-    var out = []
-    for (var i = 0; i < cams.length; i++) {
-      var c = cams[i]
-      out.push({ value: String(c.path), label: String(c.card).split(":")[0] + " · " + c.format + " · " + baseName(c.device) })
-    }
-    return out
-  }
-
-  // Selectable camera rows: one Omarchy-styled row per camera.
-  component CameraChoice: ColumnLayout {
-    id: camChoice
-    property string label: ""
-    property string key: ""
-    Layout.fillWidth: true
-    spacing: 4
-    PlainText { text: camChoice.label; bold: true; color: t.dim; font.pixelSize: t.sizeNote }
-    ChoiceRows {
-      current: String(tab.cfg[camChoice.key] || "")
-      choices: tab.cameraOptions.map(function(o) { return { id: o.value, label: o.label } })
-      accent: t.areaSystem
-      busy: tab.fu.busy
-      onPicked: function(id) { tab.fu.setConfig(camChoice.key, id) }
-    }
+  readonly property int cameraCount: (sys.cameras || []).filter(function(c) { return c.present !== false }).length
+  function hasOrder(kind) {
+    var key = kind + "_priority"
+    return String(cfg[key] || "none") !== "none"
   }
 
   SectionCard {
     icon: "\u{F0100}"
     title: strings.t("card.cameras")
     titleColor: t.areaSystem
-    badges: [{ text: strings.t("badge.cameras").arg(tab.cameraOptions.length), tone: t.areaSystem }]
-    CameraChoice { label: strings.t("camera.ir"); key: "ir_device" }
-    CameraChoice { label: strings.t("camera.rgb"); key: "rgb_device" }
+    badges: [{ text: strings.t("badge.cameras").arg(tab.cameraCount), tone: t.areaSystem }]
+    subtitle: strings.t("card.cameras.desc")
+    RankedCameraList { id: irList; fu: tab.fu; kind: "ir"; label: strings.t("camera.irOrder"); accent: t.areaSystem; onCloseRequested: tab.closeRequested() }
+    RankedCameraList { id: rgbList; fu: tab.fu; kind: "rgb"; label: strings.t("camera.rgbOrder"); accent: t.areaSystem; onCloseRequested: tab.closeRequested() }
+    // The up and down buttons only change the order on screen. Apply sends
+    // every changed list in one terminal, so sudo asks one time only.
+    RowLayout {
+      Layout.fillWidth: true
+      visible: irList.dirty || rgbList.dirty
+      spacing: 6
+      PlainText { Layout.fillWidth: true; text: strings.t("camera.pendingNote"); color: t.warning; font.pixelSize: t.sizeNote; wrapMode: Text.WordWrap }
+      ActionButton {
+        iconText: "\u{F0156}"; label: strings.t("action.discard")
+        onClicked: { irList.discard(); rgbList.discard() }
+      }
+      ActionButton {
+        iconText: "\u{F012C}"; iconColor: t.green; sudo: true; active: true; label: strings.t("action.applyOrder")
+        tooltipText: strings.t("tip.applyOrder")
+        onClicked: {
+          var cmds = [irList.applyCommand(), rgbList.applyCommand()].filter(function(c) { return c !== "" })
+          if (cmds.length === 0) return
+          tab.closeRequested()
+          tab.fu.runInTerminal(cmds.join(" && "))
+        }
+      }
+    }
     KvRow {
       label: strings.t("camera.emitter")
       value: tab.sys.irEmitter === true ? strings.t("emitter.active") : strings.t("emitter.builtin")
@@ -59,6 +61,12 @@ ColumnLayout {
     Flow {
       Layout.fillWidth: true
       ActionButton { iconText: "\u{F0100}"; sudo: true; label: strings.t("action.testCamera"); tooltipText: strings.t("tip.testCamera"); onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera test") } }
+      ActionButton {
+        iconText: "\u{F0450}"; red: true; sudo: true; label: strings.t("action.resetOrder")
+        tooltipText: strings.t("tip.resetOrder")
+        visible: (tab.hasOrder("ir") || tab.hasOrder("rgb")) && !irList.dirty && !rgbList.dirty
+        onClicked: { tab.closeRequested(); tab.fu.runInTerminal("face-unlock camera priority ir clear && face-unlock camera priority rgb clear") }
+      }
     }
   }
 
