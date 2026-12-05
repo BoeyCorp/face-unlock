@@ -28,6 +28,15 @@ sudo howdy set device_path /dev/v4l/by-path/<your-ir-camera>
 face-unlock config set ir_device /dev/v4l/by-path/<your-ir-camera>
 ```
 
+If you have more than one IR camera, use a priority list instead: `face-unlock camera priority ir <path>...`. See [CONFIGURATION.md](CONFIGURATION.md#more-than-one-camera).
+
+### Face unlock uses the wrong camera (more than one IR camera)
+
+1. Run `face-unlock camera list`. The `ACTIVE` column shows the camera in use.
+2. If the order is wrong, set it again: `face-unlock camera priority ir <path>...`.
+3. Run `face-unlock selftest`. If `camera rule` or `Howdy camera` shows `FAIL`, run `face-unlock camera sync`.
+4. If a camera shows `ENROLLED no`, run `face-unlock enroll --camera <path>`.
+
 ### IR LED does not flash (dark image in `sudo howdy test`)
 Some laptops (including many ThinkPads, Dell XPS, and Surface models) need `linux-enable-ir-emitter` to trigger the IR LED:
 

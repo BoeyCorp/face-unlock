@@ -34,12 +34,15 @@ face-unlock <command> [args]
 
 | Command | Root? | Description |
 |---|---|---|
-| `face-unlock enroll [--no-guide]` | **sudo** | Captures 5 head poses (`centre`, `left`, `right`, `up`, `down`) using the YuNet pose guide (`lib/posecheck.py`) to verify each angle before Howdy records it. Pass `--no-guide` for manual prompts. |
+| `face-unlock enroll [--no-guide] [--camera <path>]` | **sudo** | Captures 5 head poses (`centre`, `left`, `right`, `up`, `down`) using the YuNet pose guide (`lib/posecheck.py`) to verify each angle before Howdy records it. Pass `--no-guide` for manual prompts. Pass `--camera` to enroll on one IR camera: Howdy uses that camera during the enrollment, and the model labels get a 4-character camera tag. |
 | `face-unlock profiles list [--json]` | **sudo** | Lists enrolled Howdy models for the current user and updates the local cache (`~/.local/state/face-unlock/profiles.json`) read by the bar panel. |
 | `face-unlock profiles cached` | No | Prints the cached profile list JSON without invoking `sudo`. |
 | `face-unlock profiles remove <id>` | **sudo** | Deletes one enrolled Howdy face model by numeric ID and refreshes the cache. |
 | `face-unlock sensitivity [strict\|balanced\|lenient\|<0.5-0.95>]` | **sudo** (on set) | Reads or sets Howdy's `sface_threshold`. Higher values are stricter. |
-| `face-unlock camera test` | **sudo** | Launches `sudo howdy test` to preview live IR camera face tracking. |
+| `face-unlock camera list [--json]` | No | Lists the cameras with their kind (`ir`, `rgb`), rank, the camera in use, and the IR enrollment state. Ranked cameras that are not connected show as `(not connected)`. |
+| `face-unlock camera test [<path>]` | **sudo** | Launches `sudo howdy test` to preview live IR camera face tracking. With a path, tests that camera (`howdy test --device`). |
+| `face-unlock camera priority [ir\|rgb] [clear \| <path>...]` | **sudo** to set | Without a path, shows the order. With paths, sets the rank order (at most 4, rank 1 first), writes `/etc/udev/rules.d/70-face-unlock.rules`, and points Howdy at `/dev/v4l/by-id/face-unlock-ir`. `clear` removes the list. See [CONFIGURATION.md](CONFIGURATION.md#more-than-one-camera). |
+| `face-unlock camera sync` | **sudo** | Writes the udev camera rule again from the config and checks the Howdy `device_path`. |
 | `face-unlock sound test match\|reject` | No | Plays the match or reject audio cue. |
 
 ## Configuration, attention & snapshots

@@ -221,6 +221,88 @@ if command -v omarchy >/dev/null; then
   expect 0 "manifest: omarchy plugin validate ." omarchy plugin validate .
 fi
 
+# ---- camera priority: parser, udev rule, link choice
+source lib/common.sh
+fu_load_config /nonexistent
+bp=/dev/v4l/by-path
+c1=$bp/pci-0000:00:99.0-usb-0:1:1.2-video-index0
+c2=$bp/pci-0000:00:99.0-usb-0:7.1:1.2-video-index0
+fu_validate ir_priority none && ok "priority: none" || bad "priority: none"
+fu_validate ir_priority "$c1,$c2" && ok "priority: two cameras" || bad "priority: two cameras"
+for v in "$c1,$c1" "$c1," ",$c1" "$c1,,$c2" "$bp/../x-video-index0" "$bp/pci-0000:00:99.0-usbv2-0:1:1.2-video-index0" \
+         "$bp/pci-*-video-index0" "/dev/video0" "$c1,$bp/a-video-index0,$bp/b-video-index0,$bp/c-video-index0,$bp/d-video-index0" ""; do
+  fu_validate ir_priority "$v" && bad "priority: refuses '$v'" || ok "priority: refuses '${v:0:40}'"
+done
+FU_CONFIG[ir_priority]="$c1,$c2" FU_CONFIG[rgb_priority]=none
+udev_text=$(fu_udev_rules | grep -v "^#")
+want='SUBSYSTEM=="video4linux", ENV{ID_PATH}=="pci-0000:00:99.0-usb-0:1:1.2", ATTR{index}=="0", SYMLINK+="v4l/by-id/face-unlock-ir", OPTIONS+="link_priority=100"
+SUBSYSTEM=="video4linux", ENV{ID_PATH}=="pci-0000:00:99.0-usb-0:7.1:1.2", ATTR{index}=="0", SYMLINK+="v4l/by-id/face-unlock-ir", OPTIONS+="link_priority=90"'
+[[ $udev_text == "$want" ]] && ok "priority: udev rule text" || bad "priority: udev rule text: $udev_text"
+links=$(mktemp -d)
+FU_LINK_DIR=$links
+[[ $(fu_camera ir) == "${FU_CONFIG[ir_device]}" ]] && ok "priority: no camera connected falls back to ir_device" || bad "priority: fallback"
+ln -s /dev/null "$links/face-unlock-ir"
+[[ $(fu_camera ir) == "$links/face-unlock-ir" ]] && ok "priority: uses the udev link" || bad "priority: udev link"
+FU_CONFIG[ir_priority]=none
+[[ $(fu_camera ir) == "${FU_CONFIG[ir_device]}" ]] && ok "priority: no list ignores the link" || bad "priority: no list"
+rm -rf -- "$links"
+FU_LINK_DIR=/dev/v4l/by-id
+
+# ---- camera priority: the CLI with fake sudo, udevadm and howdy
+ctmp=$(mktemp -d)
+mkdir -p "$ctmp/bin" "$ctmp/home"
+cat >"$ctmp/bin/sudo" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == -v ]] && exit 0
+[[ $1 == -n ]] && shift
+exec "$@"
+SH
+cat >"$ctmp/bin/udevadm" <<'SH'
+#!/usr/bin/env bash
+echo "udevadm $*" >>"$FAKE_LOG"
+SH
+cat >"$ctmp/bin/howdy" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == set && $2 == device_path ]]; then
+  # Same check as howdy-next: other paths are refused.
+  case $3 in
+    none|/dev/video*|/dev/v4l/by-path/*|/dev/v4l/by-id/*) ;;
+    *) echo "expected none, /dev/video*, /dev/v4l/by-path/*, or /dev/v4l/by-id/*" >&2; exit 1 ;;
+  esac
+  sed -i "s|^device_path = .*|device_path = $3|" "$FU_HOWDY_CONFIG"
+fi
+echo "howdy $*" >>"$FAKE_LOG"
+SH
+chmod +x "$ctmp/bin/"*
+printf '[video]\ndevice_path = /dev/custom-ir\n' >"$ctmp/howdy.ini"
+fakecli() {
+  HOME=$ctmp/home PATH=$ctmp/bin:$PATH FAKE_LOG=$ctmp/log FU_UDEV_RULES=$ctmp/70-face-unlock.rules \
+    FU_HOWDY_CONFIG=$ctmp/howdy.ini bin/face-unlock "$@"
+}
+fakecli camera priority rgb "$c1" >/dev/null 2>&1
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == /dev/custom-ir ]] \
+  && ok "priority cli: an RGB list keeps a custom Howdy device_path" || bad "priority cli: RGB list changed Howdy"
+fakecli camera priority ir "${c2#"$bp"/}" "$c1" >/dev/null 2>&1; rc=$?
+[[ $rc == 0 ]] && ok "priority cli: set exits 0" || bad "priority cli: set exit $rc"
+grep -qx "ir_priority = $c2,$c1" "$ctmp/home/.config/face-unlock/config" \
+  && ok "priority cli: short names become by-path names" || bad "priority cli: config line"
+grep -qx "ir_device = $c2" "$ctmp/home/.config/face-unlock/config" \
+  && ok "priority cli: ir_device follows rank 1" || bad "priority cli: ir_device"
+grep -c 'face-unlock-ir' "$ctmp/70-face-unlock.rules" | grep -qx 2 && grep -q 'face-unlock-rgb' "$ctmp/70-face-unlock.rules" \
+  && ok "priority cli: rule has both lists" || bad "priority cli: rule file"
+grep -q 'udevadm control --reload' "$ctmp/log" && ok "priority cli: udev reloaded" || bad "priority cli: no reload"
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == /dev/v4l/by-id/face-unlock-ir ]] \
+  && ok "priority cli: Howdy reads the IR link" || bad "priority cli: Howdy device_path"
+fakecli camera priority ir "$c1" "$c1" >/dev/null 2>&1 && bad "priority cli: repeat refused" || ok "priority cli: repeat refused"
+fakecli camera priority ir /dev/video0 >/dev/null 2>&1 && bad "priority cli: /dev/video0 refused" || ok "priority cli: /dev/video0 refused"
+fakecli camera priority ir clear >/dev/null 2>&1
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == "$c2" ]] \
+  && ok "priority cli: clear points Howdy back at ir_device" || bad "priority cli: clear Howdy"
+fakecli camera priority rgb clear >/dev/null 2>&1
+[[ ! -e $ctmp/70-face-unlock.rules ]] && ok "priority cli: no lists removes the rule" || bad "priority cli: rule left"
+fakecli enroll --camera /dev/video0 >/dev/null 2>&1 && bad "enroll: bad camera refused" || ok "enroll: bad camera refused"
+rm -rf -- "$ctmp"
+
 # ---- shellcheck
 if command -v shellcheck >/dev/null; then
   expect 0 "shellcheck" shellcheck -x -P lib bin/face-unlock lib/pam-gate lib/common.sh install.sh uninstall.sh share/hooks/face-unlock.hook tests/run.sh tests/render-ui.sh tests/compile-lock.sh

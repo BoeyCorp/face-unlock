@@ -55,6 +55,11 @@ ColumnLayout {
     case "enrolled": return "enrolled"
     case "IR camera": return "irCamera"
     case "RGB camera": return "rgbCamera"
+    case "IR priority": return "irPriority"
+    case "RGB priority": return "rgbPriority"
+    case "camera rule": return "cameraRule"
+    case "Howdy camera": return "howdyCamera"
+    case "enrollment": return "cameraEnrollment"
     case "IR emitter": return "irEmitter"
     case "PAM include": return "pamInclude"
     case "PAM gate": return "pamGate"
@@ -100,6 +105,15 @@ ColumnLayout {
       return { meaning: strings.t("health.mean.irCameraMissing"), fix: strings.t("health.fix.irCamera") }
     case "RGB camera":
       return { meaning: strings.t("health.mean.rgbCamera"), fix: strings.t("health.fix.rgbCamera") }
+    case "IR priority":
+    case "RGB priority":
+      return { meaning: strings.t("health.mean.priorityMissing"), fix: strings.t("health.fix.priorityMissing") }
+    case "camera rule":
+      return { meaning: strings.t("health.mean.cameraRule"), fix: strings.t("health.fix.cameraRule") }
+    case "Howdy camera":
+      return { meaning: strings.t("health.mean.howdyCamera"), fix: strings.t("health.fix.cameraRule") }
+    case "enrollment":
+      return { meaning: strings.t("health.mean.cameraEnrollment"), fix: strings.t("health.fix.cameraEnrollment").arg(d.replace(/^no models from (\S+): .*$/, "$1")) }
     case "IR emitter":
       if (d.indexOf("failed") >= 0)
         return { meaning: strings.t("health.mean.irEmitterFailed"), fix: strings.t("health.fix.irEmitterFailed") }

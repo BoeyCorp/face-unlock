@@ -45,6 +45,13 @@ still works. Face unlock adds new attacks, listed below.
    who asks.
 6. The lock screen plugin and the bar widget only show the state. They cannot
    unlock the computer.
+7. The camera priority rule (`/etc/udev/rules.d/70-face-unlock.rules`) is owned by
+   root. Only `face-unlock camera priority`, with `sudo`, writes it. A person at
+   the lock screen cannot change the order.
+8. A rank follows a USB port, not a camera. A ranked USB port with no camera is
+   open: a person with the laptop in hand can plug in a device that acts as an
+   IR camera and sends recorded frames. Rank the built-in camera first, or remove
+   an external port from the list when you do not use that camera.
 
 ## Recommendations
 
