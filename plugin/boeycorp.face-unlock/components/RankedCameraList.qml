@@ -46,7 +46,8 @@ ColumnLayout {
       var dev = String(c.device || "")
       return {
         path: String(c.path),
-        title: c.present ? String(c.card || name).split(":")[0] : name,
+        // A camera that is not connected keeps its last known name.
+        title: String(c.card || name).split(":")[0],
         detail: c.present ? (c.format + " · " + dev.substring(dev.lastIndexOf("/") + 1)) : strings.t("camera.missing"),
         ranked: (c[list.rankKey] || 0) > 0,
         active: c.active === list.kind,

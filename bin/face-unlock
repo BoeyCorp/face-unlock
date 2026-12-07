@@ -43,6 +43,7 @@ MODEL_PINS="/etc/face-unlock/models.sha256"
 UDEV_RULES="${FU_UDEV_RULES:-/etc/udev/rules.d/70-face-unlock.rules}"
 # The by-path names of the IR cameras that `enroll` used, one per line.
 ENROLLED_CAMS="$STATE_DIR/enrolled-cameras"
+CAMERA_NAMES="$STATE_DIR/camera-names.json"
 HOWDY_MODEL_DIRS=(/usr/share/howdy/models /usr/lib/security/howdy/models /etc/howdy/models)
 
 fu_load_config "$CONFIG_FILE"
@@ -1133,18 +1134,38 @@ camera_scan() {
   done | jq -s .
 }
 
+# camera_names <scan>: the saved camera names ({path: card}), updated with
+# the cameras in the scan. A camera that is not connected keeps the name it
+# had when it was last seen. The file changes only when a name changes.
+camera_names() {
+  local old new tmp
+  old=$(jq -c 'if type == "object" then . else {} end' -- "$CAMERA_NAMES" 2>/dev/null || true)
+  [[ -n $old ]] || old='{}'
+  new=$(jq -c --argjson old "$old" \
+    'reduce (.[] | select(.present and .card != "")) as $c ($old; .[$c.path] = $c.card)' <<<"$1")
+  if [[ $new != "$old" ]] && install -d -m 700 -- "$STATE_DIR" 2>/dev/null \
+     && tmp=$(mktemp -- "$CAMERA_NAMES.XXXXXX" 2>/dev/null); then
+    printf '%s\n' "$new" >"$tmp" && mv -fT -- "$tmp" "$CAMERA_NAMES" || rm -f -- "$tmp"
+  fi
+  printf '%s\n' "$new"
+}
+
 # camera_json: the cameras with their ranks, the active flag and the enrolled
-# flag. A ranked camera that is not connected shows with present:false.
+# flag. A ranked camera that is not connected shows with present:false and
+# the name it had when it was last connected.
 camera_json() {
-  local ir_active rgb_active enrolled
+  local ir_active rgb_active enrolled scan names
   ir_active=$(readlink -f -- "$(fu_camera ir)" 2>/dev/null || true)
   rgb_active=$(readlink -f -- "$(fu_camera rgb)" 2>/dev/null || true)
   enrolled=$(enrolled_cameras | jq -R . | jq -s .)
-  camera_scan | jq --arg ir "${FU_CONFIG[ir_priority]}" --arg rgb "${FU_CONFIG[rgb_priority]}" \
-    --arg irActive "$ir_active" --arg rgbActive "$rgb_active" --argjson enrolled "$enrolled" '
+  scan=$(camera_scan)
+  names=$(camera_names "$scan")
+  jq --arg ir "${FU_CONFIG[ir_priority]}" --arg rgb "${FU_CONFIG[rgb_priority]}" \
+    --arg irActive "$ir_active" --arg rgbActive "$rgb_active" --argjson enrolled "$enrolled" \
+    --argjson names "$names" '
     def ranks($s): if $s == "none" then [] else ($s | split(",")) end;
     def rank($l; $p): ($l | map(. == $p) | index(true)) as $i | if $i == null then 0 else $i + 1 end;
-    def absent($kind): {path: ., device: "", card: "", format: "", formats: [], kind: $kind, present: false};
+    def absent($kind): {path: ., device: "", card: ($names[.] // ""), format: "", formats: [], kind: $kind, present: false};
     ranks($ir) as $irl | ranks($rgb) as $rgbl | map(.path) as $seen
     | . + [ ($irl[] | select(. as $p | $seen | index([$p]) | not) | absent("ir")),
             ($rgbl[] | select(. as $p | $seen | index([$p]) | not) | absent("rgb")) ]
@@ -1153,7 +1174,7 @@ camera_json() {
         active: (if $c.present and $c.device == $irActive then "ir"
                  elif $c.present and $c.device == $rgbActive then "rgb" else "" end),
         enrolled: ($enrolled | index([$c.path]) != null)
-      })'
+      })' <<<"$scan"
 }
 
 camera_list() {
@@ -1169,7 +1190,7 @@ camera_list() {
     | [.kind, (if .rank == 0 then "-" else (.rank | tostring) end),
        (if .active != "" then "yes" else "-" end),
        (if .kind != "ir" then "-" elif .enrolled then "yes" else "no" end),
-       (.path | sub("^/dev/v4l/by-path/"; "")) + (if .present then "  (" + .card + ")" else "  (not connected)" end)]
+       (.path | sub("^/dev/v4l/by-path/"; "")) + (if .present then "  (" + .card + ")" elif .card != "" then "  (" + .card + ", not connected)" else "  (not connected)" end)]
     | join("\u001f")' <<<"$json" \
   | while IFS=$'\x1f' read -r kind rank active enr name; do
       printf '%-5s %-4s %-6s %-8s %s\n' "$kind" "$rank" "$active" "$enr" "$name"
