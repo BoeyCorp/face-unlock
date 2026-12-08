@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import qs.Commons
 import qs.Ui
 
@@ -84,6 +85,9 @@ BorderSurface {
     // real size.
     x: (parent.width - width) / 2
     y: -height - 4
+    // Draw inside the panel window. Qt 6.12 can show a ToolTip as its own
+    // window, and the compositor then places it far from the item.
+    popupType: Popup.Item
     fontSize: t.sizeNote + 1
     text: btn.tooltipText
   }

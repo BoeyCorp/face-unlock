@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
@@ -285,6 +286,9 @@ ColumnLayout {
           // real size. Center it on the chip, but keep it inside the card.
           x: Math.max(-chip.x, Math.min((chip.width - width) / 2, chipFlow.width - chip.x - width))
           y: -height - 4
+          // Draw inside the panel window. Qt 6.12 can show a ToolTip as its own
+          // window, and the compositor then places it far from the item.
+          popupType: Popup.Item
           fontSize: t.sizeNote + 1
           text: health.tooltipFor(chip.modelData)
         }
