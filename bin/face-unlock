@@ -281,7 +281,7 @@ cmd_lock() {
 # take_snapshot: exit 0 only when a capture starts.
 take_snapshot() {
   local dev file
-  dev=$(fu_camera rgb)
+  dev=$(rgb_camera)
   [[ -e $dev ]] || return 1
   command -v ffmpeg >/dev/null || return 1
   install -d -m 700 -- "$SNAP_DIR"
@@ -894,7 +894,7 @@ cmd_selftest() {
 
   local ir rgb
   ir=$(fu_camera ir)
-  rgb=$(fu_camera rgb)
+  rgb=$(rgb_camera)
   if [[ -e $ir ]]; then
     if command -v v4l2-ctl >/dev/null && [[ $(camera_kind "$(camera_formats "$ir")") == ir ]]; then
       check PASS "IR camera" "$ir -> $(readlink -f "$ir") (GREY)"
@@ -909,7 +909,9 @@ cmd_selftest() {
   # The RGB camera is used only for snapshots: without them, a missing
   # camera is not a problem.
   local other
-  if [[ -e $rgb ]]; then
+  if [[ -e $rgb && $rgb != "${FU_CONFIG[rgb_device]}" && ${FU_CONFIG[rgb_priority]} == none ]]; then
+    check PASS "RGB camera" "$(basename -- "$rgb") (rgb_device is not connected: next RGB camera)"
+  elif [[ -e $rgb ]]; then
     check PASS "RGB camera" "$rgb"
   elif [[ ${FU_CONFIG[snapshots]} != true ]]; then
     check PASS "RGB camera" "$(basename -- "$rgb") not connected (not used: snapshots are off)"
@@ -1087,6 +1089,27 @@ camera_kind() {
   esac
 }
 
+# rgb_camera: the RGB camera for snapshots. A ranked list goes through the
+# udev link (fu_camera). Without a list, rgb_device is used. If rgb_device is
+# not connected, the first connected RGB camera takes its place, so an
+# unplugged USB camera does not stop the snapshots.
+rgb_camera() {
+  local dev path
+  dev=$(fu_camera rgb)
+  if [[ -e $dev || ${FU_CONFIG[rgb_priority]} != none ]] || ! command -v v4l2-ctl >/dev/null; then
+    printf '%s\n' "$dev"
+    return
+  fi
+  for path in /dev/v4l/by-path/*-video-index*; do
+    [[ -e $path && $path != *usbv2* ]] || continue
+    if [[ $(camera_kind "$(camera_formats "$path")") == rgb ]]; then
+      printf '%s\n' "$path"
+      return
+    fi
+  done
+  printf '%s\n' "$dev"
+}
+
 # camera_name <path-or-name>: a full by-path name. Accepts the short name
 # that `camera list` shows.
 camera_name() {
@@ -1170,7 +1193,7 @@ camera_names() {
 camera_json() {
   local ir_active rgb_active enrolled scan names
   ir_active=$(readlink -f -- "$(fu_camera ir)" 2>/dev/null || true)
-  rgb_active=$(readlink -f -- "$(fu_camera rgb)" 2>/dev/null || true)
+  rgb_active=$(readlink -f -- "$(rgb_camera)" 2>/dev/null || true)
   enrolled=$(enrolled_cameras | jq -R . | jq -s .)
   scan=$(camera_scan)
   names=$(camera_names "$scan")

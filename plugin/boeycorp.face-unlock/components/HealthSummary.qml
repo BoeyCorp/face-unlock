@@ -279,6 +279,11 @@ ColumnLayout {
           visible: chipMouse.containsMouse
           delay: 180
           width: 290
+          // Qt centers a ToolTip with implicitWidth, the width of the text on one
+          // line. A long text then moves the tooltip far from the item: use the
+          // real size.
+          x: (parent.width - width) / 2
+          y: -height - 4
           fontSize: t.sizeNote + 1
           text: health.tooltipFor(chip.modelData)
         }

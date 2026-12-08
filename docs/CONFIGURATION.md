@@ -32,7 +32,7 @@ The config parser reads at most 200 lines (50 KiB) strictly as `key = value` pai
 | `attention_on_battery` | `bool` | `false` | Allow attention mode to run on battery power. `false` pauses presence checks while unplugged. |
 | `sudo_confirm_seconds` | `int` (`10–120`) | `30` | Seconds to click **Allow** (or press **Enter**) on the sudo confirmation banner after a face match before the request is automatically denied. |
 | `ir_device` | `/dev/...` path | `/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0` | Stable V4L2 device path of the infrared camera (must not contain `..`). |
-| `rgb_device` | `/dev/...` path | `/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0` | Stable V4L2 device path of the RGB camera (used only when `snapshots = true`). |
+| `rgb_device` | `/dev/...` path | `/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0` | Stable V4L2 device path of the RGB camera (used only when `snapshots = true`). Without an `rgb_priority` list, if this camera is not connected, the first connected RGB camera takes the photo. |
 | `ir_priority` | `none` or up to 4 by-path names, comma-separated | `none` | Rank order of the IR cameras, rank 1 first. Set it with `face-unlock camera priority ir`, not with `config set`: the command also writes the udev rule. See [More than one camera](#more-than-one-camera). |
 | `rgb_priority` | `none` or up to 4 by-path names, comma-separated | `none` | Rank order of the RGB cameras for photos of failed attempts. Set it with `face-unlock camera priority rgb`. |
 
