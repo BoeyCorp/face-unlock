@@ -271,7 +271,7 @@
   "health.mean.cameraEnrollment": "This ranked IR camera has no face models from that camera. Models from another camera can match badly.",
   "health.fix.cameraEnrollment": "Run: face-unlock enroll --camera %1",
   "health.mean.rgbCamera": "No RGB camera was found at the configured path, so failed-attempt photos cannot capture images.",
-  "health.fix.rgbCamera": "Connect an RGB camera, or set the order under System → Cameras (safe to ignore if Photos of failed attempts is off).",
+  "health.fix.rgbCamera": "Connect the RGB camera. If another RGB camera is connected, put it in the order under System → Cameras. Or turn off Photos of failed attempts.",
   "health.mean.irEmitterFailed": "linux-enable-ir-emitter.service failed when trying to enable the IR LED.",
   "health.fix.irEmitterFailed": "Inspect logs with: journalctl -u linux-enable-ir-emitter.service, then re-run: sudo linux-enable-ir-emitter configure -m -g",
   "health.mean.irEmitterDisabled": "An IR emitter config exists, but the systemd service is disabled so it will not run at boot or resume.",

@@ -906,7 +906,21 @@ cmd_selftest() {
   else
     check FAIL "IR camera" "$ir not found (face-unlock camera priority ir <path>)"
   fi
-  [[ -e $rgb ]] && check PASS "RGB camera" "$rgb" || check WARN "RGB camera" "not found (snapshots off)"
+  # The RGB camera is used only for snapshots: without them, a missing
+  # camera is not a problem.
+  local other
+  if [[ -e $rgb ]]; then
+    check PASS "RGB camera" "$rgb"
+  elif [[ ${FU_CONFIG[snapshots]} != true ]]; then
+    check PASS "RGB camera" "$(basename -- "$rgb") not connected (not used: snapshots are off)"
+  else
+    other=$(camera_scan | jq -r 'first(.[] | select(.kind == "rgb") | .path) // empty')
+    if [[ -n $other ]]; then
+      check WARN "RGB camera" "$(basename -- "$rgb") not connected: no snapshots (face-unlock camera priority rgb $other)"
+    else
+      check WARN "RGB camera" "not connected: no snapshots"
+    fi
+  fi
   camera_checks
   if ir_emitter_ok; then
     check PASS "IR emitter" "service enabled"

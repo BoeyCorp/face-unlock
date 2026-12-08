@@ -297,7 +297,7 @@ mkdir -p "$ctmp/home/.local/state/face-unlock"
 printf '{"%s":"Old Camera: Old"}\n' "$c1" >"$ctmp/home/.local/state/face-unlock/camera-names.json"
 [[ $(fakecli camera list --json | jq -r --arg p "$c1" 'first(.[] | select(.path == $p and .present == false) | .card)') == "Old Camera: Old" ]] \
   && ok "camera names: a camera that is not connected keeps its saved name" || bad "camera names: saved name"
-fakecli camera list | grep -q "(Old Camera: Old, not connected)" \
+grep -qF "(Old Camera: Old, not connected)" <<<"$(fakecli camera list)" \
   && ok "camera names: list shows the saved name" || bad "camera names: list text"
 fakecli camera priority ir "$c1" "$c1" >/dev/null 2>&1 && bad "priority cli: repeat refused" || ok "priority cli: repeat refused"
 fakecli camera priority ir /dev/video0 >/dev/null 2>&1 && bad "priority cli: /dev/video0 refused" || ok "priority cli: /dev/video0 refused"
