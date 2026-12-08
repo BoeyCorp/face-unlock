@@ -231,6 +231,7 @@ ColumnLayout {
 
   // Color-coded chip per check with rich hover tooltip.
   Flow {
+    id: chipFlow
     Layout.fillWidth: true
     spacing: 4
     Repeater {
@@ -281,8 +282,8 @@ ColumnLayout {
           width: 290
           // Qt centers a ToolTip with implicitWidth, the width of the text on one
           // line. A long text then moves the tooltip far from the item: use the
-          // real size.
-          x: (parent.width - width) / 2
+          // real size. Center it on the chip, but keep it inside the card.
+          x: Math.max(-chip.x, Math.min((chip.width - width) / 2, chipFlow.width - chip.x - width))
           y: -height - 4
           fontSize: t.sizeNote + 1
           text: health.tooltipFor(chip.modelData)
