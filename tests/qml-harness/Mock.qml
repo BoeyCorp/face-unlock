@@ -21,7 +21,7 @@ QtObject {
       { id: 2, date: "2026-12-01 10:02:49", label: "boey-right" }, { id: 3, date: "2026-12-01 10:03:05", label: "boey-up" },
       { id: 4, date: "2026-12-01 10:03:22", label: "boey-down" }
     ],
-    configPath: "/home/user/.config/face-unlock/config", snapshotDir: "", version: "2.0.1"
+    configPath: "/home/user/.config/face-unlock/config", snapshotDir: "", version: "2.1.0"
   })
   readonly property var config: ({
     enabled: true, grace_seconds: 4, scan_attempts: 2, lockout_failures: 5, lockout_seconds: 300, sounds: true,
