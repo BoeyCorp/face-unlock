@@ -34,10 +34,16 @@ DEFAULTS = {
     "attention_interval_seconds": 5,
     "attention_on_battery": False,
     "ir_device": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.2-video-index0",
+    "ir_priority": [],
 }
 RANGES = {"attention_away_seconds": (15, 1800), "attention_interval_seconds": (2, 60)}
 LINE = re.compile(r"^\s*([a-z_]+)\s*=\s*([^\s#]+)\s*(#.*)?$")
 DEVICE = re.compile(r"^/dev/[A-Za-z0-9._:/-]+$")
+# Same rule as fu_bypath_ok in lib/common.sh.
+BYPATH = re.compile(r"^/dev/v4l/by-path/[A-Za-z0-9._:-]+-video-index[0-9]{1,2}$")
+# The udev rule from `face-unlock camera priority` points this link at the
+# present IR camera with the highest rank.
+IR_LINK = Path("/dev/v4l/by-id/face-unlock-ir")
 YUNET_SCORE = 0.55
 
 HOME = Path.home()
@@ -146,7 +152,33 @@ def load_config():
             cfg[key] = value == "true"
         elif key == "ir_device" and DEVICE.match(value) and ".." not in value:
             cfg[key] = value
+        elif key == "ir_priority":
+            cfg[key] = parse_priority(value)
     return cfg
+
+
+def parse_priority(value):
+    """The ranked cameras, or [] for "none" or a bad list (as lib/common.sh)."""
+    if value == "none":
+        return []
+    items = value.split(",")
+    if not 1 <= len(items) <= 4 or len(set(items)) != len(items):
+        return []
+    for item in items:
+        if not BYPATH.match(item) or ".." in item or "usbv2" in item:
+            return []
+    return items
+
+
+def ir_camera(cfg):
+    """The device to open: same order as fu_camera in lib/common.sh."""
+    if cfg["ir_priority"]:
+        if IR_LINK.exists():
+            return str(IR_LINK)
+        for path in cfg["ir_priority"]:
+            if Path(path).exists():
+                return path
+    return cfg["ir_device"]
 
 
 def on_battery():
@@ -170,7 +202,25 @@ def screen_locked():
     return {"true": True, "false": False}.get(out)
 
 
+EMITTER = Path("/usr/bin/linux-enable-ir-emitter")
+EMITTER_CONFIG = Path.home() / ".config" / "linux-enable-ir-emitter.toml"
+
+
+def emitter_run():
+    """linux-enable-ir-emitter v7 has no boot service: apply the user's
+    saved controls before the camera opens. Same as fu_emitter_run."""
+    if not EMITTER_CONFIG.is_file() or EMITTER_CONFIG.is_symlink() or not os.access(EMITTER, os.X_OK):
+        return
+    try:
+        subprocess.run([str(EMITTER), "run", "--config", str(EMITTER_CONFIG)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def grab_frame(device):
+    emitter_run()
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     try:
         if not cap.isOpened():
@@ -249,7 +299,7 @@ def main():
             stop.wait(30)
             continue
 
-        frame = grab_frame(cfg["ir_device"])
+        frame = grab_frame(ir_camera(cfg))
         if frame is None:
             # Camera busy (a video call) or broken: never lock on unknown.
             publish("unknown", None, last_seen)

@@ -91,19 +91,59 @@ has_howdy_models() {
   return 1
 }
 
+camera_card() {
+  v4l2-ctl -d "$1" --info 2>/dev/null | sed -n 's/^[[:space:]]*Card type[[:space:]]*:[[:space:]]*//p' | head -n1 || true
+}
+
+# detect_cameras: fill IR_CAMS and RGB_CAMS with every camera of each kind.
+# A camera with GREY is IR, also when it gives YUYV too.
 detect_cameras() {
-  IR_CAM=""
-  RGB_CAM=""
+  IR_CAMS=()
+  RGB_CAMS=()
   [[ -d /dev/v4l/by-path ]] || return 0
   local path fmts
   for path in /dev/v4l/by-path/*; do
     [[ -e $path && $path != *usbv2* ]] || continue
     fmts=$(v4l2-ctl -d "$path" --list-formats 2>/dev/null || true)
-    if [[ -z $IR_CAM ]] && grep -qE "'(GREY|Y16 |Y8  )'" <<<"$fmts"; then
-      IR_CAM=$path
-    elif [[ -z $RGB_CAM ]] && grep -qE "'(MJPG|YUYV)'" <<<"$fmts"; then
-      RGB_CAM=$path
+    if grep -qE "'(GREY|Y16 |Y8  )'" <<<"$fmts"; then
+      IR_CAMS+=("$path")
+    elif grep -qE "'(MJPG|YUYV)'" <<<"$fmts"; then
+      RGB_CAMS+=("$path")
     fi
+  done
+}
+
+# choose_order <label> <camera>...: set ORDER to the cameras in the rank order
+# you type (at most 4). Without a terminal, or on Enter, keep the given order.
+choose_order() {
+  local label=$1 i reply n
+  shift
+  local -a cams=("$@") picked=()
+  local -A used=()
+  info "Found ${#cams[@]} $label cameras:"
+  for i in "${!cams[@]}"; do
+    info "  $((i + 1)). ${cams[$i]##*/} ($(camera_card "${cams[$i]}"))"
+  done
+  ORDER=("${cams[@]:0:4}")
+  (( INTERACTIVE && ! ASSUME_YES )) || return 0
+  while true; do
+    read -r -p "    Type the $label camera order, rank 1 first (for example: 2 1). Enter keeps this order: " reply || return 0
+    [[ -n $reply ]] || return 0
+    picked=() used=()
+    for n in $reply; do
+      if [[ $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#cams[@]} )) && [[ -z ${used[$n]:-} ]]; then
+        used[$n]=1
+        picked+=("${cams[$((n - 1))]}")
+      else
+        picked=()
+        break
+      fi
+    done
+    if (( ${#picked[@]} >= 1 && ${#picked[@]} <= 4 )); then
+      ORDER=("${picked[@]}")
+      return 0
+    fi
+    warn "Type 1 to 4 different numbers from the list, separated by spaces."
   done
 }
 
@@ -180,8 +220,16 @@ if (( ! SKIP_CAMERA )); then
   fi
 
   detect_cameras
-  if [[ -n $IR_CAM ]]; then
-    ir_card=$(v4l2-ctl -d "$IR_CAM" --info 2>/dev/null | sed -n 's/^[[:space:]]*Card type[[:space:]]*:[[:space:]]*//p' | head -n1 || true)
+  IR_CAM="" RGB_CAM="" IR_ORDER=() RGB_ORDER=()
+  if (( ${#IR_CAMS[@]} > 1 )); then
+    choose_order IR "${IR_CAMS[@]}"
+    IR_ORDER=("${ORDER[@]}")
+    IR_CAM=${IR_ORDER[0]}
+    ok "IR camera order: ${IR_ORDER[*]##*/}"
+    info "Howdy uses the connected IR camera with the highest rank (set after the install)."
+  elif (( ${#IR_CAMS[@]} == 1 )); then
+    IR_CAM=${IR_CAMS[0]}
+    ir_card=$(camera_card "$IR_CAM")
     ok "Detected IR camera: $IR_CAM${ir_card:+ ($ir_card)}"
     if command -v howdy >/dev/null; then
       cur_dev=$(sudo -n sed -n 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*//p' /etc/howdy/config.ini 2>/dev/null | head -n1 || true)
@@ -196,11 +244,34 @@ if (( ! SKIP_CAMERA )); then
     warn "No GREY/IR camera auto-detected under /dev/v4l/by-path/. You can set ir_device later."
   fi
 
-  if [[ -n $RGB_CAM ]]; then
+  if (( ${#RGB_CAMS[@]} > 1 )); then
+    choose_order RGB "${RGB_CAMS[@]}"
+    RGB_ORDER=("${ORDER[@]}")
+    RGB_CAM=${RGB_ORDER[0]}
+    ok "RGB camera order: ${RGB_ORDER[*]##*/}"
+  elif (( ${#RGB_CAMS[@]} == 1 )); then
+    RGB_CAM=${RGB_CAMS[0]}
     ok "Detected RGB camera: $RGB_CAM"
   fi
 
+  emitter_major=""
   if command -v linux-enable-ir-emitter >/dev/null; then
+    emitter_major=$(linux-enable-ir-emitter --version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); print v[1] }')
+  fi
+  if [[ $emitter_major =~ ^[0-9]+$ ]] && (( emitter_major >= 7 )); then
+    # v7 has no boot service. face-unlock runs `linux-enable-ir-emitter run`
+    # as the user before each scan. Do not run its `setup-howdy`: it adds a
+    # PAM line inside the face-unlock sudo block and moves its jumps.
+    if [[ -f $HOME/.config/linux-enable-ir-emitter.toml ]]; then
+      ok "linux-enable-ir-emitter v$emitter_major is configured. face-unlock runs it before each scan."
+    elif grep -qs 'status: success' /etc/linux-enable-ir-emitter/*.ini; then
+      if ask "Migrate the linux-enable-ir-emitter v6 config to v7 now? (connect the IR camera first)" y; then
+        linux-enable-ir-emitter migrate && ok "IR emitter config migrated."
+      fi
+    elif (( INTERACTIVE )) && ask "Configure linux-enable-ir-emitter? (skip if your IR LED already flashes on its own)" n; then
+      linux-enable-ir-emitter configure && ok "IR emitter configured."
+    fi
+  elif command -v linux-enable-ir-emitter >/dev/null; then
     if systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null || systemctl is-enabled --quiet linux-enable-ir-emitter.service 2>/dev/null; then
       ok "linux-enable-ir-emitter.service is already enabled."
     elif compgen -G '/etc/linux-enable-ir-emitter/*.ini' >/dev/null 2>&1; then
@@ -228,10 +299,16 @@ face-unlock setup
 ok "User setup complete."
 
 if (( ! SKIP_CAMERA )); then
-  if [[ -n ${IR_CAM:-} ]]; then
+  # More than one camera of a kind: a priority list and its udev rule. The
+  # command also sets <kind>_device to rank 1 and Howdy to the IR link.
+  if (( ${#IR_ORDER[@]} > 1 )); then
+    face-unlock camera priority ir "${IR_ORDER[@]}" >/dev/null && ok "IR camera priority set (face-unlock camera list)"
+  elif [[ -n ${IR_CAM:-} ]]; then
     face-unlock config set ir_device "$IR_CAM" >/dev/null && ok "face-unlock ir_device = $IR_CAM"
   fi
-  if [[ -n ${RGB_CAM:-} ]]; then
+  if (( ${#RGB_ORDER[@]} > 1 )); then
+    face-unlock camera priority rgb "${RGB_ORDER[@]}" >/dev/null && ok "RGB camera priority set"
+  elif [[ -n ${RGB_CAM:-} ]]; then
     face-unlock config set rgb_device "$RGB_CAM" >/dev/null && ok "face-unlock rgb_device = $RGB_CAM"
   fi
 fi
@@ -273,6 +350,18 @@ if (( ! SKIP_ENROLL )); then
     ok "Face enrolled."
   else
     info "Run 'face-unlock enroll' when ready to enroll your face."
+  fi
+  # Models from one camera can match badly on another: offer each other
+  # ranked IR camera that is connected.
+  if (( ! SKIP_CAMERA && ${#IR_ORDER[@]} > 1 && INTERACTIVE )); then
+    for cam in "${IR_ORDER[@]:1}"; do
+      [[ -e $cam ]] || continue
+      if ask "Enroll your face on the IR camera ${cam##*/} too ($(camera_card "$cam"))?" y; then
+        face-unlock enroll --camera "$cam" && ok "Face enrolled on ${cam##*/}."
+      else
+        info "Later: face-unlock enroll --camera $cam"
+      fi
+    done
   fi
 
   if [[ -f /etc/face-unlock/models.sha256 ]]; then

@@ -86,6 +86,21 @@ done
 [[ ${#rules[@]} == 7 && $jump_ok == 1 && ${rules[6]} == *success=done* ]] \
   && ok "pam: sudo snippet reaches pass only by Allow; every miss leaves the block" || bad "pam: sudo snippet jumps"
 grep -q 'setpriv' lib/pam-gate && ok "gate: drops root with setpriv" || bad "gate: no root drop"
+# An added line (as linux-enable-ir-emitter setup-howdy writes before
+# pam_howdy) moves the jumps: a check miss then lands on pass. So pass under
+# sudo needs the root-only ticket that confirm writes after Allow.
+moved=$(( 1 + $(grep -m1 -E '^auth' "$snip" | grep -oE 'default=[0-9]+' | cut -d= -f2) ))
+[[ $moved == 7 ]] && ok "pam: an added line inside the sudo block moves a check miss onto pass (why the ticket exists)" \
+  || bad "pam: jump count changed ($moved)"
+gate_root=$(sed -n '/^if (( EUID == 0 )); then/,/^fi/p' lib/pam-gate)
+grep -q 'ticket_take "$PPID" || exit 1' <<<"$gate_root" && grep -q 'ticket_write "$sudo_pid" || exit 1' <<<"$gate_root" \
+  && ok "gate: sudo pass needs the root-only Allow ticket" || bad "gate: no Allow ticket for sudo pass"
+grep -q 'TICKET_DIR=/run/face-unlock-allow' lib/pam-gate && grep -q '"0 700"' lib/pam-gate \
+  && ok "gate: ticket directory is root-owned, mode 700" || bad "gate: ticket directory"
+sed -n '/^  check)/,/;;/p' lib/pam-gate | tail -n 4 | grep -q 'fu_emitter_run "$home"' \
+  && ok "gate: IR emitter runs only after every gate check passes" || bad "gate: emitter run position"
+grep -q '^FU_EMITTER=/usr/bin/linux-enable-ir-emitter$' lib/common.sh \
+  && ok "emitter: fixed path, not from the environment" || bad "emitter: path"
 grep -q 'mv -fT' lib/common.sh && ok "state: mv -T never follows a symlinked dir" || bad "state: mv without -T"
 
 # ---- status: an empty attention.json gives present=null, not a crash
@@ -220,6 +235,102 @@ grep -q 'boeycorp.face-unlock.sudo preview' bin/face-unlock \
 if command -v omarchy >/dev/null; then
   expect 0 "manifest: omarchy plugin validate ." omarchy plugin validate .
 fi
+
+# ---- camera priority: parser, udev rule, link choice
+source lib/common.sh
+fu_load_config /nonexistent
+bp=/dev/v4l/by-path
+c1=$bp/pci-0000:00:99.0-usb-0:1:1.2-video-index0
+c2=$bp/pci-0000:00:99.0-usb-0:7.1:1.2-video-index0
+fu_validate ir_priority none && ok "priority: none" || bad "priority: none"
+fu_validate ir_priority "$c1,$c2" && ok "priority: two cameras" || bad "priority: two cameras"
+for v in "$c1,$c1" "$c1," ",$c1" "$c1,,$c2" "$bp/../x-video-index0" "$bp/pci-0000:00:99.0-usbv2-0:1:1.2-video-index0" \
+         "$bp/pci-*-video-index0" "/dev/video0" "$c1,$bp/a-video-index0,$bp/b-video-index0,$bp/c-video-index0,$bp/d-video-index0" ""; do
+  fu_validate ir_priority "$v" && bad "priority: refuses '$v'" || ok "priority: refuses '${v:0:40}'"
+done
+FU_CONFIG[ir_priority]="$c1,$c2" FU_CONFIG[rgb_priority]=none
+udev_text=$(fu_udev_rules | grep -v "^#")
+want='SUBSYSTEM=="video4linux", ENV{ID_PATH}=="pci-0000:00:99.0-usb-0:1:1.2", ATTR{index}=="0", SYMLINK+="v4l/by-id/face-unlock-ir", OPTIONS+="link_priority=100"
+SUBSYSTEM=="video4linux", ENV{ID_PATH}=="pci-0000:00:99.0-usb-0:7.1:1.2", ATTR{index}=="0", SYMLINK+="v4l/by-id/face-unlock-ir", OPTIONS+="link_priority=90"'
+[[ $udev_text == "$want" ]] && ok "priority: udev rule text" || bad "priority: udev rule text: $udev_text"
+links=$(mktemp -d)
+FU_LINK_DIR=$links
+[[ $(fu_camera ir) == "${FU_CONFIG[ir_device]}" ]] && ok "priority: no camera connected falls back to ir_device" || bad "priority: fallback"
+ln -s /dev/null "$links/face-unlock-ir"
+[[ $(fu_camera ir) == "$links/face-unlock-ir" ]] && ok "priority: uses the udev link" || bad "priority: udev link"
+FU_CONFIG[ir_priority]=none
+[[ $(fu_camera ir) == "${FU_CONFIG[ir_device]}" ]] && ok "priority: no list ignores the link" || bad "priority: no list"
+rm -rf -- "$links"
+FU_LINK_DIR=/dev/v4l/by-id
+
+# ---- camera priority: the CLI with fake sudo, udevadm and howdy
+ctmp=$(mktemp -d)
+mkdir -p "$ctmp/bin" "$ctmp/home"
+cat >"$ctmp/bin/sudo" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == -v ]] && exit 0
+[[ $1 == -n ]] && shift
+exec "$@"
+SH
+cat >"$ctmp/bin/udevadm" <<'SH'
+#!/usr/bin/env bash
+echo "udevadm $*" >>"$FAKE_LOG"
+SH
+cat >"$ctmp/bin/howdy" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == set && $2 == device_path ]]; then
+  # Same check as howdy-next: other paths are refused.
+  case $3 in
+    none|/dev/video*|/dev/v4l/by-path/*|/dev/v4l/by-id/*) ;;
+    *) echo "expected none, /dev/video*, /dev/v4l/by-path/*, or /dev/v4l/by-id/*" >&2; exit 1 ;;
+  esac
+  sed -i "s|^device_path = .*|device_path = $3|" "$FU_HOWDY_CONFIG"
+fi
+echo "howdy $*" >>"$FAKE_LOG"
+SH
+chmod +x "$ctmp/bin/"*
+printf '[video]\ndevice_path = /dev/custom-ir\n' >"$ctmp/howdy.ini"
+fakecli() {
+  HOME=$ctmp/home PATH=$ctmp/bin:$PATH FAKE_LOG=$ctmp/log FU_UDEV_RULES=$ctmp/70-face-unlock.rules \
+    FU_HOWDY_CONFIG=$ctmp/howdy.ini bin/face-unlock "$@"
+}
+fakecli camera priority rgb "$c1" >/dev/null 2>&1
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == /dev/custom-ir ]] \
+  && ok "priority cli: an RGB list keeps a custom Howdy device_path" || bad "priority cli: RGB list changed Howdy"
+fakecli camera priority ir "${c2#"$bp"/}" "$c1" >/dev/null 2>&1; rc=$?
+[[ $rc == 0 ]] && ok "priority cli: set exits 0" || bad "priority cli: set exit $rc"
+grep -qx "ir_priority = $c2,$c1" "$ctmp/home/.config/face-unlock/config" \
+  && ok "priority cli: short names become by-path names" || bad "priority cli: config line"
+grep -qx "ir_device = $c2" "$ctmp/home/.config/face-unlock/config" \
+  && ok "priority cli: ir_device follows rank 1" || bad "priority cli: ir_device"
+grep -c 'face-unlock-ir' "$ctmp/70-face-unlock.rules" | grep -qx 2 && grep -q 'face-unlock-rgb' "$ctmp/70-face-unlock.rules" \
+  && ok "priority cli: rule has both lists" || bad "priority cli: rule file"
+grep -q 'udevadm control --reload' "$ctmp/log" && ok "priority cli: udev reloaded" || bad "priority cli: no reload"
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == /dev/v4l/by-id/face-unlock-ir ]] \
+  && ok "priority cli: Howdy reads the IR link" || bad "priority cli: Howdy device_path"
+mkdir -p "$ctmp/home/.local/state/face-unlock"
+printf '{"%s":"Old Camera: Old"}\n' "$c1" >"$ctmp/home/.local/state/face-unlock/camera-names.json"
+[[ $(fakecli camera list --json | jq -r --arg p "$c1" 'first(.[] | select(.path == $p and .present == false) | .card)') == "Old Camera: Old" ]] \
+  && ok "camera names: a camera that is not connected keeps its saved name" || bad "camera names: saved name"
+grep -qF "(Old Camera: Old, not connected)" <<<"$(fakecli camera list)" \
+  && ok "camera names: list shows the saved name" || bad "camera names: list text"
+fakecli camera priority ir "$c1" "$c1" >/dev/null 2>&1 && bad "priority cli: repeat refused" || ok "priority cli: repeat refused"
+fakecli camera priority ir /dev/video0 >/dev/null 2>&1 && bad "priority cli: /dev/video0 refused" || ok "priority cli: /dev/video0 refused"
+fakecli camera priority ir clear >/dev/null 2>&1
+[[ $(sed -n 's/^device_path = //p' "$ctmp/howdy.ini") == "$c2" ]] \
+  && ok "priority cli: clear points Howdy back at ir_device" || bad "priority cli: clear Howdy"
+fakecli camera priority rgb clear >/dev/null 2>&1
+[[ ! -e $ctmp/70-face-unlock.rules ]] && ok "priority cli: no lists removes the rule" || bad "priority cli: rule left"
+fakecli enroll --camera /dev/video0 >/dev/null 2>&1 && bad "enroll: bad camera refused" || ok "enroll: bad camera refused"
+# selftest: lines added inside the face-unlock sudo block give FAIL sudo.
+pamd=$ctmp/pam.d; mkdir -p "$pamd"
+{ echo "#%PAM-1.0"; sed "s|@LIBDIR@|$PWD/lib|g" share/pam/sudo-snippet; } >"$pamd/sudo"
+grep -qE '^FAIL +sudo' <<<"$(HOME=$ctmp/home FU_PAM_DIR=$pamd bin/face-unlock selftest 2>/dev/null)" \
+  && bad "selftest: the clean sudo block is not FAIL" || ok "selftest: the clean sudo block is not FAIL"
+sed -i '/pam_howdy.so/i auth optional pam_exec.so quiet /usr/bin/linux-enable-ir-emitter run' "$pamd/sudo"
+grep -qE '^FAIL +sudo +lines were added' <<<"$(HOME=$ctmp/home FU_PAM_DIR=$pamd bin/face-unlock selftest 2>/dev/null)" \
+  && ok "selftest: an added line in the sudo block is FAIL" || bad "selftest: added line not caught"
+rm -rf -- "$ctmp"
 
 # ---- shellcheck
 if command -v shellcheck >/dev/null; then

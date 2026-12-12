@@ -45,6 +45,24 @@ still works. Face unlock adds new attacks, listed below.
    who asks.
 6. The lock screen plugin and the bar widget only show the state. They cannot
    unlock the computer.
+7. The camera priority rule (`/etc/udev/rules.d/70-face-unlock.rules`) is owned by
+   root. Only `face-unlock camera priority`, with `sudo`, writes it. A person at
+   the lock screen cannot change the order.
+8. A rank follows a USB port, not a camera. A ranked USB port with no camera is
+   open: a person with the laptop in hand can plug in a device that acts as an
+   IR camera and sends recorded frames. Rank the built-in camera first, or remove
+   an external port from the list when you do not use that camera.
+9. The sudo block in `/etc/pam.d/sudo` jumps by line counts. If another tool adds
+   a line inside it (for example `linux-enable-ir-emitter setup-howdy`), a jump
+   can land on `pam-gate pass`. So under sudo, `pass` succeeds only with a
+   one-time ticket. Root writes the ticket in `/run/face-unlock-allow` (root
+   only, mode 700) after Allow. The ticket names the sudo process (pid and start
+   time) and the user, and it expires after 30 s. Without a ticket, `pass`
+   fails and sudo asks for the password. `selftest` shows `FAIL sudo` when the
+   block has added lines.
+10. With linux-enable-ir-emitter v7, `pam-gate check` runs
+   `/usr/bin/linux-enable-ir-emitter run` as the user, after all gate checks
+   pass, with a 3 s limit. The path is fixed. It never runs as root.
 
 ## Recommendations
 
