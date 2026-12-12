@@ -126,6 +126,27 @@ sudo_facts() {
   [[ -n $sudo_cmd ]]
 }
 
+# deny_watch <sudo pid> <start>: as root, after Deny or no answer. sudo is
+# still inside PAM here: it catches SIGINT, but it acts on SIGINT only while
+# it reads the password, and it clears the signals it got before that. So
+# wait until this sudo process reads (the password prompt of the next PAM
+# line), then send SIGINT: the same as Ctrl+C at the prompt. Stop after
+# 15 s, or when the process is gone or is a new process with the same pid.
+deny_watch() {
+  local pid=$1 start=$2 n call
+  for (( n = 0; n < 300; n++ )); do
+    [[ $(proc_start "$pid" 2>/dev/null) == "$start" ]] || return 0
+    [[ $(proc_comm "$pid") == sudo ]] || return 0
+    # The first field of /proc/<pid>/syscall is the system call number.
+    # 0 is read on x86_64 and 63 on aarch64.
+    call=$(cut -d' ' -f1 -- "/proc/$pid/syscall" 2>/dev/null)
+    case "$(uname -m):$call" in
+      x86_64:0|aarch64:63) kill -INT "$pid" 2>/dev/null; return 0 ;;
+    esac
+    sleep 0.05
+  done
+}
+
 # Under sudo this runs as root. Drop to the user before any file in the
 # user's home or runtime directory is read or written, so a symlink there
 # can never make root write somewhere else.
@@ -149,9 +170,11 @@ if (( EUID == 0 )); then
         exit 0
       fi
       # Deny (3) or no answer in time (4): end the sudo request, as Ctrl+C
-      # does. Without this, sudo would ask for the password next.
+      # does. Without this, sudo would ask for the password next. pam_exec
+      # waits for this process only, so the watcher runs on after the exit.
       if (( rc == 3 || rc == 4 )) && [[ $(proc_comm "$sudo_pid") == sudo ]]; then
-        kill -INT "$sudo_pid" 2>/dev/null
+        start=$(proc_start "$sudo_pid") \
+          && { deny_watch "$sudo_pid" "$start" </dev/null >/dev/null 2>&1 & disown; }
       fi
       exit 1
       ;;
