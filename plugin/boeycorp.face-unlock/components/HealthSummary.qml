@@ -116,6 +116,10 @@ ColumnLayout {
     case "enrollment":
       return { meaning: strings.t("health.mean.cameraEnrollment"), fix: strings.t("health.fix.cameraEnrollment").arg(d.replace(/^no models from (\S+): .*$/, "$1")) }
     case "IR emitter":
+      if (d.indexOf("setup-howdy") >= 0)
+        return { meaning: strings.t("health.mean.irEmitterPam"), fix: strings.t("health.fix.irEmitterPam") }
+      if (d.indexOf("not migrated") >= 0)
+        return { meaning: strings.t("health.mean.irEmitterMigrate"), fix: strings.t("health.fix.irEmitterMigrate") }
       if (d.indexOf("failed") >= 0)
         return { meaning: strings.t("health.mean.irEmitterFailed"), fix: strings.t("health.fix.irEmitterFailed") }
       if (d.indexOf("disabled") >= 0)
@@ -130,6 +134,8 @@ ColumnLayout {
     case "password stack":
       return { meaning: strings.t("health.mean.passwordStack"), fix: strings.t("health.fix.passwordStack") }
     case "sudo":
+      if (d.indexOf("lines were added") >= 0)
+        return { meaning: strings.t("health.mean.sudoChanged"), fix: strings.t("health.fix.sudoChanged") }
       if (d.indexOf("old sudo") >= 0)
         return { meaning: strings.t("health.mean.sudoOld"), fix: strings.t("health.fix.sudoOld") }
       return { meaning: strings.t("health.mean.sudoOn"), fix: strings.t("health.fix.sudoOn") }

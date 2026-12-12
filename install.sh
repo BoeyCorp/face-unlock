@@ -254,7 +254,24 @@ if (( ! SKIP_CAMERA )); then
     ok "Detected RGB camera: $RGB_CAM"
   fi
 
+  emitter_major=""
   if command -v linux-enable-ir-emitter >/dev/null; then
+    emitter_major=$(linux-enable-ir-emitter --version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); print v[1] }')
+  fi
+  if [[ $emitter_major =~ ^[0-9]+$ ]] && (( emitter_major >= 7 )); then
+    # v7 has no boot service. face-unlock runs `linux-enable-ir-emitter run`
+    # as the user before each scan. Do not run its `setup-howdy`: it adds a
+    # PAM line inside the face-unlock sudo block and moves its jumps.
+    if [[ -f $HOME/.config/linux-enable-ir-emitter.toml ]]; then
+      ok "linux-enable-ir-emitter v$emitter_major is configured. face-unlock runs it before each scan."
+    elif grep -qs 'status: success' /etc/linux-enable-ir-emitter/*.ini; then
+      if ask "Migrate the linux-enable-ir-emitter v6 config to v7 now? (connect the IR camera first)" y; then
+        linux-enable-ir-emitter migrate && ok "IR emitter config migrated."
+      fi
+    elif (( INTERACTIVE )) && ask "Configure linux-enable-ir-emitter? (skip if your IR LED already flashes on its own)" n; then
+      linux-enable-ir-emitter configure && ok "IR emitter configured."
+    fi
+  elif command -v linux-enable-ir-emitter >/dev/null; then
     if systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null || systemctl is-enabled --quiet linux-enable-ir-emitter.service 2>/dev/null; then
       ok "linux-enable-ir-emitter.service is already enabled."
     elif compgen -G '/etc/linux-enable-ir-emitter/*.ini' >/dev/null 2>&1; then

@@ -111,6 +111,42 @@ fu_priority_list() {
   tr ',' '\n' <<<"$list"
 }
 
+# linux-enable-ir-emitter v7 has no boot service: a program must run
+# `linux-enable-ir-emitter run` before it uses the camera. Its config lives in
+# the user's home. Its own `setup-howdy` adds a PAM line before pam_howdy in
+# every file in /etc/pam.d, which breaks the jump counts of the face-unlock
+# sudo block. So face-unlock runs the emitter itself, as the user.
+# The path is fixed on purpose: pam-gate must not take it from the environment.
+FU_EMITTER=/usr/bin/linux-enable-ir-emitter
+
+# fu_emitter_major: the major version of linux-enable-ir-emitter, or nothing.
+fu_emitter_major() {
+  local v
+  [[ -x $FU_EMITTER ]] || return 1
+  v=$("$FU_EMITTER" --version 2>/dev/null | awk 'NR == 1 { print $2 }')
+  v=${v%%.*}
+  [[ $v =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$v"
+}
+
+# fu_emitter_config <home>: the v7 config file of that user.
+fu_emitter_config() {
+  printf '%s/.config/linux-enable-ir-emitter.toml\n' "$1"
+}
+
+# fu_emitter_run <home>: v7 only. Apply the user's saved emitter controls.
+# Never fails and never waits more than 3 s: a missing emitter must not stop
+# a face scan. Run it as the user, never as root.
+fu_emitter_run() {
+  local cfg major
+  (( EUID != 0 )) || return 0
+  cfg=$(fu_emitter_config "$1")
+  [[ -f $cfg && ! -L $cfg ]] || return 0
+  major=$(fu_emitter_major) || return 0
+  (( major >= 7 )) || return 0
+  timeout 3s "$FU_EMITTER" run --config "$cfg" </dev/null >/dev/null 2>&1 || true
+}
+
 # fu_camera <ir|rgb>: print the device to open. With a priority list, use the
 # udev link (the highest-ranked camera that is present), else the first ranked
 # camera that is present. Without a list, use <kind>_device.

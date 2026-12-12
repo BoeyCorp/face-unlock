@@ -86,6 +86,21 @@ done
 [[ ${#rules[@]} == 7 && $jump_ok == 1 && ${rules[6]} == *success=done* ]] \
   && ok "pam: sudo snippet reaches pass only by Allow; every miss leaves the block" || bad "pam: sudo snippet jumps"
 grep -q 'setpriv' lib/pam-gate && ok "gate: drops root with setpriv" || bad "gate: no root drop"
+# An added line (as linux-enable-ir-emitter setup-howdy writes before
+# pam_howdy) moves the jumps: a check miss then lands on pass. So pass under
+# sudo needs the root-only ticket that confirm writes after Allow.
+moved=$(( 1 + $(grep -m1 -E '^auth' "$snip" | grep -oE 'default=[0-9]+' | cut -d= -f2) ))
+[[ $moved == 7 ]] && ok "pam: an added line inside the sudo block moves a check miss onto pass (why the ticket exists)" \
+  || bad "pam: jump count changed ($moved)"
+gate_root=$(sed -n '/^if (( EUID == 0 )); then/,/^fi/p' lib/pam-gate)
+grep -q 'ticket_take "$PPID" || exit 1' <<<"$gate_root" && grep -q 'ticket_write "$sudo_pid" || exit 1' <<<"$gate_root" \
+  && ok "gate: sudo pass needs the root-only Allow ticket" || bad "gate: no Allow ticket for sudo pass"
+grep -q 'TICKET_DIR=/run/face-unlock-allow' lib/pam-gate && grep -q '"0 700"' lib/pam-gate \
+  && ok "gate: ticket directory is root-owned, mode 700" || bad "gate: ticket directory"
+sed -n '/^  check)/,/;;/p' lib/pam-gate | tail -n 4 | grep -q 'fu_emitter_run "$home"' \
+  && ok "gate: IR emitter runs only after every gate check passes" || bad "gate: emitter run position"
+grep -q '^FU_EMITTER=/usr/bin/linux-enable-ir-emitter$' lib/common.sh \
+  && ok "emitter: fixed path, not from the environment" || bad "emitter: path"
 grep -q 'mv -fT' lib/common.sh && ok "state: mv -T never follows a symlinked dir" || bad "state: mv without -T"
 
 # ---- status: an empty attention.json gives present=null, not a crash
@@ -307,6 +322,14 @@ fakecli camera priority ir clear >/dev/null 2>&1
 fakecli camera priority rgb clear >/dev/null 2>&1
 [[ ! -e $ctmp/70-face-unlock.rules ]] && ok "priority cli: no lists removes the rule" || bad "priority cli: rule left"
 fakecli enroll --camera /dev/video0 >/dev/null 2>&1 && bad "enroll: bad camera refused" || ok "enroll: bad camera refused"
+# selftest: lines added inside the face-unlock sudo block give FAIL sudo.
+pamd=$ctmp/pam.d; mkdir -p "$pamd"
+{ echo "#%PAM-1.0"; sed "s|@LIBDIR@|$PWD/lib|g" share/pam/sudo-snippet; } >"$pamd/sudo"
+grep -qE '^FAIL +sudo' <<<"$(HOME=$ctmp/home FU_PAM_DIR=$pamd bin/face-unlock selftest 2>/dev/null)" \
+  && bad "selftest: the clean sudo block is not FAIL" || ok "selftest: the clean sudo block is not FAIL"
+sed -i '/pam_howdy.so/i auth optional pam_exec.so quiet /usr/bin/linux-enable-ir-emitter run' "$pamd/sudo"
+grep -qE '^FAIL +sudo +lines were added' <<<"$(HOME=$ctmp/home FU_PAM_DIR=$pamd bin/face-unlock selftest 2>/dev/null)" \
+  && ok "selftest: an added line in the sudo block is FAIL" || bad "selftest: added line not caught"
 rm -rf -- "$ctmp"
 
 # ---- shellcheck

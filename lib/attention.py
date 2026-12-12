@@ -202,7 +202,25 @@ def screen_locked():
     return {"true": True, "false": False}.get(out)
 
 
+EMITTER = Path("/usr/bin/linux-enable-ir-emitter")
+EMITTER_CONFIG = Path.home() / ".config" / "linux-enable-ir-emitter.toml"
+
+
+def emitter_run():
+    """linux-enable-ir-emitter v7 has no boot service: apply the user's
+    saved controls before the camera opens. Same as fu_emitter_run."""
+    if not EMITTER_CONFIG.is_file() or EMITTER_CONFIG.is_symlink() or not os.access(EMITTER, os.X_OK):
+        return
+    try:
+        subprocess.run([str(EMITTER), "run", "--config", str(EMITTER_CONFIG)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def grab_frame(device):
+    emitter_run()
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     try:
         if not cap.isOpened():

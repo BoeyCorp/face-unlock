@@ -3,7 +3,8 @@
 #
 #   pam-gate check     exit 0 when a face scan is allowed now, else exit 1
 #   pam-gate fail      record a failed scan, start a lockout at the limit, exit 1
-#   pam-gate pass      clear the failure count, exit 0
+#   pam-gate pass      clear the failure count, exit 0. Under sudo, only
+#                      with the one-time ticket that confirm writes on Allow
 #
 # sudo only (share/pam/sudo-snippet):
 #
@@ -48,6 +49,53 @@ proc_ppid() {
   read -r _state ppid _ <<<"$rest"
   [[ $ppid =~ ^[0-9]+$ ]] || return 1
   printf '%s' "$ppid"
+}
+
+# proc_start <pid>: the start time of a process, in clock ticks after boot.
+# With the pid, it names one process: a pid can be used again, this cannot.
+proc_start() {
+  local stat rest
+  local -a f
+  stat=$(head -c 1024 -- "/proc/$1/stat" 2>/dev/null) || return 1
+  rest=${stat##*) }
+  read -r -a f <<<"$rest"
+  [[ ${f[19]:-} =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "${f[19]}"
+}
+
+# The Allow ticket. Root writes it in a root-only directory after the user
+# presses Allow, and `pass` uses it one time. In the sudo block, `pass` gives
+# success=done: without a ticket, a wrong jump (for example, a line that an
+# other tool added inside the block) would accept sudo without a password.
+TICKET_DIR=/run/face-unlock-allow
+
+# ticket_dir: make the root-only directory, or fail.
+ticket_dir() {
+  if [[ ! -d $TICKET_DIR ]]; then
+    mkdir -m 700 -- "$TICKET_DIR" 2>/dev/null || return 1
+  fi
+  [[ -d $TICKET_DIR && ! -L $TICKET_DIR && $(stat -c '%u %a' -- "$TICKET_DIR") == "0 700" ]]
+}
+
+# ticket_write <sudo pid>: after Allow, for this sudo process only.
+ticket_write() {
+  local start
+  start=$(proc_start "$1") || return 1
+  ticket_dir || return 1
+  printf '%s %s %s\n' "$uid" "$start" "$(date +%s)" >"$TICKET_DIR/$1" || return 1
+}
+
+# ticket_take <sudo pid>: exit 0 when a ticket for this sudo process and user
+# exists and is less than 30 s old. The ticket is removed in all cases.
+ticket_take() {
+  local file=$TICKET_DIR/$1 t_uid t_start t_time start
+  ticket_dir || return 1
+  [[ -f $file && ! -L $file ]] || return 1
+  read -r t_uid t_start t_time <"$file"
+  rm -f -- "$file"
+  start=$(proc_start "$1") || return 1
+  [[ $t_uid == "$uid" && $t_start == "$start" && $t_time =~ ^[0-9]+$ ]] || return 1
+  (( $(date +%s) - t_time <= 30 ))
 }
 
 # sudo_facts: as root, before the drop. Sets sudo_pid, sudo_cmd and sudo_tree
@@ -96,13 +144,23 @@ if (( EUID == 0 )); then
       sudo_pid=$PPID
       "${drop[@]}" /usr/bin/bash -p -- "$SELF" confirm
       rc=$?
-      (( rc == 0 )) && exit 0
+      if (( rc == 0 )); then
+        ticket_write "$sudo_pid" || exit 1
+        exit 0
+      fi
       # Deny (3) or no answer in time (4): end the sudo request, as Ctrl+C
       # does. Without this, sudo would ask for the password next.
       if (( rc == 3 || rc == 4 )) && [[ $(proc_comm "$sudo_pid") == sudo ]]; then
         kill -INT "$sudo_pid" 2>/dev/null
       fi
       exit 1
+      ;;
+    pass)
+      # Under sudo, only a ticket from Allow (confirm) opens sudo.
+      if [[ ${PAM_SERVICE:-} == sudo ]]; then
+        [[ $(proc_comm "$PPID") == sudo ]] || exit 1
+        ticket_take "$PPID" || exit 1
+      fi
       ;;
   esac
   exec "${drop[@]}" /usr/bin/bash -p -- "$SELF" "$mode"
@@ -180,6 +238,8 @@ case $mode in
       until=$(fu_read_kv "$state" lockout_until)
       (( now < until )) && { sudo_notice lockout; exit 1; }
     fi
+    # The scan is allowed: turn on the IR emitter first (v7, as the user).
+    fu_emitter_run "$home"
     exit 0
     ;;
   prompt)

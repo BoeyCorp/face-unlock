@@ -120,12 +120,40 @@ enrolled() {
   [[ -f $STATE_DIR/enrolled ]]
 }
 
-# linux-enable-ir-emitter.service is Type=oneshot without RemainAfterExit=yes,
-# so it returns to inactive (dead) right after succeeding at boot/resume.
+# ir_emitter_ok: the IR emitter is set up. v7: the user has a config, and
+# face-unlock runs it before each scan. v6: linux-enable-ir-emitter.service
+# is Type=oneshot without RemainAfterExit=yes, so it returns to inactive
+# (dead) right after succeeding at boot/resume.
 ir_emitter_ok() {
+  local major
+  major=$(fu_emitter_major) || return 1
+  if (( major >= 7 )); then
+    [[ -f $(fu_emitter_config "$HOME") ]]
+    return
+  fi
   systemctl is-active --quiet linux-enable-ir-emitter.service 2>/dev/null && return 0
   systemctl is-enabled --quiet linux-enable-ir-emitter.service 2>/dev/null \
     && ! systemctl is-failed --quiet linux-enable-ir-emitter.service 2>/dev/null
+}
+
+# emitter_v6_left: a v6 config in /etc that turned on a control (status
+# success), so v7 can migrate it. A config with only idle controls never
+# did anything: nothing to migrate.
+emitter_v6_left() {
+  grep -qs 'status: success' /etc/linux-enable-ir-emitter/*.ini
+}
+
+# sudo_block_changed: the face-unlock block in /etc/pam.d/sudo has lines
+# that this version did not write. Another tool (for example
+# `linux-enable-ir-emitter setup-howdy`) can add a line before pam_howdy.
+# The block jumps by line counts, so an added line moves every jump.
+sudo_block_changed() {
+  local block snippet
+  block=$(awk '/^# face-unlock begin/ { f = 1 } f { print } /^# face-unlock end/ { exit }' "$PAM_DIR/sudo" 2>/dev/null)
+  snippet=$(sed "s|@LIBDIR@|$LIBDIR|g" "$SHAREDIR/pam/sudo-snippet" 2>/dev/null)
+  [[ -n $block && -n $snippet ]] || return 1
+  # Same Allow step (the current version), but not the same lines.
+  grep -q 'pam-gate confirm' <<<"$block" && [[ $block != "$snippet" ]]
 }
 
 attention_active() {
@@ -554,6 +582,7 @@ cmd_enroll() {
     fi
     local label="$USER_NAME-$pose"
     [[ -n $tag ]] && label="$label-$tag"
+    fu_emitter_run "$HOME"
     sudo howdy add -U "$USER_NAME" -y "$label" </dev/null \
       || die "howdy add failed for pose '$pose'"
   done
@@ -924,7 +953,22 @@ cmd_selftest() {
     fi
   fi
   camera_checks
-  if ir_emitter_ok; then
+  local emitter_major
+  emitter_major=$(fu_emitter_major || true)
+  if [[ -z $emitter_major ]]; then
+    check PASS "IR emitter" "not installed (not needed if the camera flashes IR by itself)"
+  elif (( emitter_major >= 7 )); then
+    if ir_emitter_ok; then
+      check PASS "IR emitter" "v$emitter_major config: face-unlock runs it before each scan"
+    elif emitter_v6_left; then
+      check WARN "IR emitter" "v6 config not migrated (connect the camera, then run as your user: linux-enable-ir-emitter migrate)"
+    else
+      check PASS "IR emitter" "v$emitter_major, not configured (not needed if the camera flashes IR by itself)"
+    fi
+    if grep -qs '^[^#]*linux-enable-ir-emitter' "$PAM_DIR/face-unlock" "$PAM_DIR/sudo"; then
+      check WARN "IR emitter" "PAM lines from setup-howdy: face-unlock runs the emitter itself (sudo linux-enable-ir-emitter setup-howdy --undo)"
+    fi
+  elif ir_emitter_ok; then
     check PASS "IR emitter" "service enabled"
   elif systemctl is-failed --quiet linux-enable-ir-emitter.service 2>/dev/null; then
     check WARN "IR emitter" "service failed (journalctl -u linux-enable-ir-emitter.service)"
@@ -944,6 +988,8 @@ cmd_selftest() {
     check PASS "sudo" "password only"
   elif sudo_face_current; then
     check WARN "sudo" "face allowed for sudo, after Allow in the shell banner"
+  elif sudo_block_changed; then
+    check FAIL "sudo" "lines were added inside the face-unlock block in $PAM_DIR/sudo: run face-unlock pam sudo on"
   else
     check WARN "sudo" "old sudo block without Allow: run face-unlock pam sudo on"
   fi
@@ -1342,6 +1388,7 @@ cmd_camera() {
   case ${1:-list} in
     list) camera_list "${2:-}" ;;
     test)
+      fu_emitter_run "$HOME"
       if [[ -n ${2:-} ]]; then
         local dev
         dev=$(camera_name "$2")

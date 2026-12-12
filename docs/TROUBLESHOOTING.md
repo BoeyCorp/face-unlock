@@ -38,7 +38,18 @@ If you have more than one IR camera, use a priority list instead: `face-unlock c
 4. If a camera shows `ENROLLED no`, run `face-unlock enroll --camera <path>`.
 
 ### IR LED does not flash (dark image in `sudo howdy test`)
-Some laptops (including many ThinkPads, Dell XPS, and Surface models) need `linux-enable-ir-emitter` to trigger the IR LED:
+Some laptops (including many ThinkPads, Dell XPS, and Surface models) need `linux-enable-ir-emitter` to trigger the IR LED.
+
+**Version 7 or later** (`linux-enable-ir-emitter --version`). Version 7 has no boot service. face-unlock runs `linux-enable-ir-emitter run` as your user before each face scan, before `enroll`, before `camera test`, and in attention mode.
+
+1. Connect the IR camera.
+2. If you used version 6 before, run `linux-enable-ir-emitter migrate` as your user (not with sudo).
+3. Else, run `linux-enable-ir-emitter configure` as your user.
+4. Run `face-unlock camera test`.
+
+> **Do not run `linux-enable-ir-emitter setup-howdy`.** It adds a PAM line before `pam_howdy` in every file in `/etc/pam.d/`, also inside the face-unlock block in `/etc/pam.d/sudo`. That block jumps by line counts, so an added line moves every jump. A refused scan can then jump onto `pam-gate pass`. face-unlock blocks that jump, because under sudo `pass` needs a one-time ticket that only Allow writes. `selftest` shows `FAIL sudo` until you repair the block. To repair, run `sudo linux-enable-ir-emitter setup-howdy --undo`, then `face-unlock pam sudo on`.
+
+**Version 6:**
 
 ```bash
 sudo linux-enable-ir-emitter configure -m -g
@@ -46,7 +57,7 @@ sudo systemctl enable --now linux-enable-ir-emitter.service
 sudo howdy test
 ```
 
-> If `sudo howdy test` already shows a clear, lit IR image without the service active, your camera flashes IR automatically and you can safely ignore the `WARN IR emitter` message in `selftest`.
+> If `sudo howdy test` already shows a clear, lit IR image without the emitter, your camera flashes IR automatically. `selftest` then shows `PASS IR emitter … not configured`.
 
 ### Face recognition is too strict or too loose
 Adjust Howdy's SFace threshold (higher = stricter):
